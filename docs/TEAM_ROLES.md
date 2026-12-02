@@ -8,9 +8,10 @@ The project is divided by technical workstreams, not by isolated presentation ta
 
 **Primary ownership**
 - LangGraph investigation state and workflow lifecycle.
+- Integration of the SAG (`zleap-sag`) retrieval engine into investigation planning and evidence lookup.
 - Investigation planning and bounded replanning when evidence is missing or conflicting.
-- Integration contract between the orchestrator and Python tools.
-- Local Ollama model interface and structured-output handling.
+- Integration contract between the orchestrator, SAG retrieval, and deterministic Python tools.
+- Local Ollama instruction/embedding model configuration and structured-output handling.
 - Model evaluation harness with fixed test cases.
 
 **Deliverables**
@@ -28,8 +29,9 @@ The project is divided by technical workstreams, not by isolated presentation ta
 **Primary ownership**
 - FDA/public recall ingestion and source metadata.
 - PDF/CSV/XLSX parsing and structured extraction.
+- SAG source ingestion, event/entity indexing quality, and source-provenance checks.
 - Product, manufacturer, recall, and lot/batch identifier normalization.
-- Evidence matching, uncertainty classification, and data-quality scenarios.
+- Evidence matching, uncertainty classification, retrieval evaluation, and data-quality scenarios.
 - Dataset validation and transformation documentation.
 
 **Deliverables**
@@ -47,7 +49,8 @@ The project is divided by technical workstreams, not by isolated presentation ta
 
 **Primary ownership**
 - Streamlit user interface and application service layer.
-- Native JSON persistence and atomic write/read-back behavior.
+- SQLite operational persistence, schema migrations, transactions, and read-back behavior.
+- Keep SAG-managed embedded index storage separate from operational records.
 - Human approval gateway and version-bound approval enforcement.
 - Controlled local containment action tool and idempotency.
 - Append-only JSONL audit log and end-to-end integration.
@@ -77,9 +80,9 @@ All three members must:
 ## Integration order
 
 1. Agree on domain schemas, IDs, evidence status enum, and JSON file contracts.
-2. Member 2 produces representative recall and synthetic operational fixtures.
-3. Member 3 establishes storage, audit, approval, and UI skeleton using fixtures.
-4. Member 1 integrates the LangGraph workflow and local model adapter.
+2. Member 2 produces representative recall and synthetic operational fixtures and validates SAG ingestion/provenance.
+3. Member 3 establishes operational SQLite, audit, approval, and UI skeleton using fixtures.
+4. Member 1 integrates the SAG retrieval engine, LangGraph workflow, and local Ollama model adapters.
 5. Integrate traceability, reconciliation, impact, verification, approval, and execution.
 6. Run end-to-end and adversarial tests on the judging laptop.
 7. Freeze the model, dependency versions, and demo scenario only after measured acceptance.
