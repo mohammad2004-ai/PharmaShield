@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+.Python
+.venv/
+venv/
+env/
+ENV/
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local model files and large datasets
+models/
+*.gguf
+*.safetensors
+data/raw/*
+data/processed/*
+data/runtime/*
+!data/scenarios/
+!data/scenarios/**
+
+# Generated artifacts
+artifacts/*
+!artifacts/.gitkeep
+*.log
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
