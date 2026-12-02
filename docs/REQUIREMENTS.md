@@ -61,7 +61,7 @@ For the MVP, roles may be represented by controlled demo identities and permissi
 | FR-14 | Audit actions | Investigation, tool calls, plan versions, approvals, execution outcomes, and failures are logged. |
 | FR-15 | Prevent duplicate execution | Repeated submission of the same approved action is idempotent. |
 | FR-16 | Explain results | The UI exposes evidence references, uncertainty, calculation breakdowns, and execution status. |
-| FR-17 | Local model operation | LLM inference is routed to the local Ollama service; no paid/cloud LLM is required. |
+| FR-17 | Local model operation | Instruction and embedding inference are routed to local Ollama models; no paid/cloud model API is required. |
 | FR-18 | Demo reproducibility | A documented ready-made scenario can be reset and replayed with deterministic expected outcomes. |
 | FR-19 | SAG evidence retrieval | The retrieval layer indexes source-linked events/entities and returns traceable candidate evidence; retrieval alone never confirms a batch match. |
 
@@ -144,7 +144,7 @@ The approval gate is mandatory. The approver must be shown:
 
 Available decisions: **Approve**, **Reject**, **Request More Evidence**.
 
-A changed plan requires a new approval. The MVP's real-world effect is limited to creating persistent containment task records in the project's own local JSON store and audit log. It does not connect to or alter a real pharmacy inventory system.
+A changed plan requires a new approval. The MVP's demonstrable action is limited to creating persistent containment task records in the project's own local SQLite database and audit log. It does not connect to or alter a real pharmacy inventory system.
 
 ## 7. Model requirements and selection gate
 
