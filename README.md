@@ -24,7 +24,7 @@ The repository is currently at the requirements and architecture definition stag
 
 ## Technology baseline
 
-- Python 3.12
+- Python 3.11
 - Streamlit user interface
 - LangGraph workflow orchestration
 - Ollama for local model serving
@@ -69,7 +69,7 @@ Directories will be created as implementation work begins. Do not commit downloa
 ### 1. Prerequisites
 
 - Windows 11
-- Python 3.12
+- Python 3.11
 - Git
 - Ollama for Windows
 - Sufficient free disk space for the selected local model and datasets
@@ -79,7 +79,7 @@ Directories will be created as implementation work begins. Do not commit downloa
 PowerShell:
 
 ~~~powershell
-py -3.12 -m venv .venv
+py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements.txt
