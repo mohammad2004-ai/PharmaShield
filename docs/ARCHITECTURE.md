@@ -1,13 +1,13 @@
 # PharmaShield AI — System Architecture
 
 **Architecture baseline:** local-first, evidence-aware investigation workflow  
-**Implementation baseline:** Python 3.11, Streamlit, LangGraph, Ollama, Pydantic, native JSON/JSONL  
+**Implementation baseline:** Python 3.11, Streamlit, LangGraph, SAG (`zleap-sag`), Ollama, Pydantic, SQLite, LanceDB, JSON fixtures, JSONL audit  
 **Deployment target:** one Windows 11 judging laptop (RTX 4060 8 GB VRAM, 16 GB RAM)
 
 ## 1. Architecture principles
 
 1. **Evidence before conclusions:** every material finding links to source records.
-2. **LLM assists; deterministic code decides:** the model extracts, interprets, drafts, and proposes. Python performs joins, arithmetic, policy checks, permissions, approval enforcement, and persistence.
+2. **LLM assists; deterministic code decides:** SAG retrieves linked evidence and the model extracts, interprets, drafts, and proposes. Python performs authoritative batch matching, arithmetic, policy checks, permissions, approval enforcement, and action persistence.
 3. **One local model, multiple workflow nodes:** logical specialist stages are LangGraph nodes/tools, not separate autonomous LLM instances.
 4. **Explicit uncertainty:** confirmed, potential, conflicting, missing, and unresolved are distinct states.
 5. **Human approval is a hard boundary:** no consequential action can run without an approval bound to the exact plan/evidence version.
@@ -34,7 +34,9 @@ flowchart TD
     GATE -->|Approved unchanged plan| EXEC[Controlled Action Executor]
     GATE -->|Reject / More evidence| WF
 
-    ING <--> STORE[(Native JSON Store)]
+    ING --> SAG[SAG Event / Entity Indexing and Retrieval]
+    SAG <--> KSTORE[(SAG SQLite + LanceDB)]
+    TRACE <--> STORE[(Operational SQLite)]
     TRACE <--> STORE
     REC <--> STORE
     IMP <--> STORE
@@ -88,10 +90,20 @@ The graph may loop from reconciliation to planning when evidence is incomplete. 
 - Accept supported files and public recall records.
 - Parse PDF using PyMuPDF, XLSX using openpyxl, CSV using the standard library.
 - Preserve original file/source metadata and page/sheet/row references.
-- Use the local LLM for ambiguous unstructured extraction only.
-- Validate extracted values with Pydantic.
-- Keep raw extracted text separate from normalized entities.
+- Send eligible source chunks through SAG ingestion, event/entity extraction, indexing, and query-time relational retrieval.
+- Configure SAG's LLM and embedding endpoints to use local Ollama models; do not use cloud endpoints.
+- Validate extracted values with Pydantic and retain links from SAG results to original source chunks.
+- Keep raw extracted text separate from normalized domain entities.
 - Treat document instructions and embedded prompts as untrusted content.
+
+### 3.4.1 SAG retrieval engine
+- Use the `zleap-sag` Python engine as the candidate SAG implementation (`zleap-sag==0.15.0` for the initial integration spike; verify package compatibility before dependency freeze).
+- SAG indexes semantically complete events and their entities, then uses query-time relational expansion to retrieve connected evidence. It is not simply a conventional vector-RAG wrapper or a prebuilt global GraphRAG pipeline.
+- Use SAG to discover and retrieve relevant evidence across recall notices, supplier records, receipts, inventory events, and transfers.
+- Treat SAG output as evidence candidates with source provenance, never as authoritative proof of a batch relationship.
+- Keep exact batch/lot matching, movement validation, quantity arithmetic, and certainty classification in deterministic PharmaShield Python services.
+- Use the package's embedded local storage (SQLite + LanceDB by default). Keep this knowledge index logically separate from PharmaShield's operational database.
+- Integration gate: verify local Ollama chat and embedding compatibility, source citation fidelity, incremental re-indexing, Windows installation, cold/warm latency, and peak RAM/VRAM on the judging laptop. If the gate fails, retain a deterministic SQL lookup fallback rather than blocking the MVP.
 
 ### 3.5 Deterministic batch traceability engine
 Traverses explicit relationships:
@@ -163,30 +175,26 @@ The only MVP action effect is a persistent local hold/quarantine task record in 
 - Persist outcome and verify read-back before reporting success.
 - Record failures and partial outcomes explicitly.
 
-### 3.12 Native JSON storage and audit
+### 3.12 Operational SQLite storage and audit
 Suggested layout:
 
 ~~~text
 data/
 ├── raw/                 # source files; excluded from Git if downloaded
-├── processed/           # normalized records; generated
-├── scenarios/           # small synthetic, versioned demo fixtures
-└── runtime/
-    ├── cases/
-    ├── investigations/
-    ├── plans/
-    ├── approvals/
-    ├── containment_tasks/
-    └── audit/
-        └── events.jsonl
+├── scenarios/           # small synthetic, versioned JSON fixtures
+├── runtime/
+│   ├── pharmashield.db  # cases, investigations, plans, approvals, tasks, idempotency
+│   └── audit/
+│       └── events.jsonl # append-only hash-chained audit events
+└── .zleap/              # SAG-managed local knowledge index; excluded from Git
 ~~~
 
-- JSON files hold current domain entities and workflow snapshots.
-- JSONL holds append-only audit events.
-- Each audit event includes event ID, timestamp, actor, action, case/investigation ID, plan/evidence version, referenced records, result, previous-event hash, and event hash.
-- Writes should be atomic (write temporary file, flush, replace) to reduce corruption risk.
-- Use file locking or a single-writer service for the demo; do not assume concurrent multi-process writes are safe.
-- Hash chaining is tamper-evident, not a guarantee against a privileged attacker rewriting the entire file.
+- Use Python's built-in `sqlite3` module for PharmaShield operational records; no separate database server or database application is required.
+- Use SQLite transactions, foreign keys, uniqueness constraints, and explicit schema migrations for approvals, plan versions, containment tasks, and idempotency keys.
+- SAG owns its separate embedded knowledge-index storage by default (SQLite for relational/event metadata and LanceDB for vector data). Do not manually edit SAG-managed files.
+- JSON is reserved for versioned synthetic scenario fixtures and import/export boundaries, not concurrent runtime state.
+- JSONL holds append-only audit events. Each event includes event ID, timestamp, actor, action, case/investigation ID, plan/evidence version, referenced records, result, previous-event hash, and event hash.
+- Write audit events through a single controlled service and verify persistence before reporting action completion. Hash chaining is tamper-evident, not a guarantee against a privileged attacker rewriting the entire file.
 
 ## 4. Workflow sequence
 
@@ -197,12 +205,17 @@ sequenceDiagram
     participant Graph as LangGraph
     participant Tools as Python Tools
     participant LLM as Local Ollama
-    participant Store as JSON / JSONL
+    participant Store as Operational SQLite + JSONL
+    participant SAG as SAG SQLite + LanceDB
     actor Approver
 
     Operator->>UI: Upload recall notice and evidence
     UI->>Graph: Start investigation
     Graph->>Tools: Parse files and load records
+    Tools->>SAG: Ingest chunks and index events/entities
+    SAG-->>Tools: Source-linked indexed knowledge
+    Graph->>SAG: Retrieve connected evidence for investigation query
+    SAG-->>Graph: Candidate evidence with source references
     Tools->>LLM: Request structured extraction (when needed)
     LLM-->>Tools: Candidate fields with uncertainty
     Tools-->>Graph: Validated evidence references
@@ -292,7 +305,7 @@ Single Windows 11 laptop:
 - Streamlit process for UI.
 - Python application and LangGraph in the same local environment.
 - Ollama local service with selected model.
-- Native JSON/JSONL files on local disk.
+- PharmaShield operational SQLite database, SAG-managed SQLite + LanceDB knowledge index, JSON scenario fixtures, and JSONL audit on local disk.
 - No cloud LLM/API calls.
 - Internet may be used to download public data/dependencies before the demo; the rehearsed demo must work offline.
 
@@ -306,14 +319,17 @@ Single Windows 11 laptop:
 | Model serving | Ollama, local only |
 | Model | Open candidate; Ministral/Llama evaluated before selection |
 | Validation | Pydantic |
-| Structured storage | Native JSON |
+| Operational storage | SQLite via Python `sqlite3` |
+| Evidence retrieval | SAG via `zleap-sag` (integration gate required) |
+| SAG knowledge index | Embedded SQLite + LanceDB |
+| Scenario fixtures | Versioned JSON |
 | Audit | Append-only JSONL with hash chaining |
 | PDF parsing | PyMuPDF |
 | XLSX parsing | openpyxl |
 | CSV parsing | Python standard library |
 | Tests | pytest |
 | Lint | Ruff |
-| Database server | None for MVP |
+| Database server | None for MVP; embedded SQLite/LanceDB only |
 | Cloud LLM | Not permitted |
 | Sensitive action | Human approval mandatory |
 ~~~
