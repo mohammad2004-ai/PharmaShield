@@ -20,7 +20,8 @@ PharmaShield investigates public pharmaceutical recall notices against a synthet
 - Enforce policy checks and a human approval gate.
 - Execute approved demo actions by persisting hold/quarantine task records.
 - Maintain an append-only, tamper-evident audit log.
-- Operate locally on the designated Windows 11 judging laptop without a paid/cloud LLM dependency.
+- Use SAG-based evidence retrieval, subject to the local integration acceptance gate.
+- Operate locally on the designated Windows 11 judging laptop without a paid/cloud LLM or embedding dependency.
 
 ### Out of scope
 
@@ -62,6 +63,7 @@ For the MVP, roles may be represented by controlled demo identities and permissi
 | FR-16 | Explain results | The UI exposes evidence references, uncertainty, calculation breakdowns, and execution status. |
 | FR-17 | Local model operation | LLM inference is routed to the local Ollama service; no paid/cloud LLM is required. |
 | FR-18 | Demo reproducibility | A documented ready-made scenario can be reset and replayed with deterministic expected outcomes. |
+| FR-19 | SAG evidence retrieval | The retrieval layer indexes source-linked events/entities and returns traceable candidate evidence; retrieval alone never confirms a batch match. |
 
 ## 4. Non-functional requirements
 
@@ -92,7 +94,7 @@ For the MVP, roles may be represented by controlled demo identities and permissi
 - Error messages must explain the issue and the next safe step.
 
 ### Maintainability and testability
-- Separate ingestion, domain logic, workflow orchestration, UI, storage, and audit concerns.
+- Separate ingestion, SAG retrieval, deterministic domain logic, workflow orchestration, UI, operational storage, and audit concerns.
 - Use typed Pydantic schemas at tool and persistence boundaries.
 - Unit-test deterministic logic and integration-test the full approval/execution path.
 - Use Ruff and pytest in the development workflow.
@@ -146,7 +148,10 @@ A changed plan requires a new approval. The MVP's real-world effect is limited t
 
 ## 7. Model requirements and selection gate
 
-- Model serving: Ollama, local only.
+- Model serving: Ollama, local only, for both instruction and embedding models.
+- Retrieval: SAG through the `zleap-sag` Python engine, initially evaluated at version 0.15.0.
+- SAG's default embedded storage uses SQLite + LanceDB; no standalone database server is required.
+- The SAG engine must be configured to use local Ollama-compatible chat and embedding endpoints. This integration is a release gate, not an assumed completed capability.
 - Target hardware: Windows 11, NVIDIA RTX 4060 with 8 GB VRAM and 16 GB system RAM.
 - Candidate models include Ministral and Llama families; final selection is open.
 - Compare candidates on extraction accuracy, structured-output validity, tool-call correctness, evidence-grounded explanations, replanning, latency, RAM/VRAM, and stability.
@@ -175,4 +180,5 @@ These are intentionally not represented as completed facts:
 - Validate TRACE-X-Bench schema, license, downloadability, and mappings to the domain entities.
 - Finalize the local model only after the comparative evaluation.
 - Verify exact dependency versions together in a clean Windows 11 environment and then lock them.
+- Validate SAG (`zleap-sag`) with local Ollama chat and embedding models, including citation fidelity, incremental updates, and resource usage.
 - Establish measured performance thresholds from the first integrated prototype.
