@@ -57,7 +57,7 @@ The project is divided by technical workstreams, not by isolated presentation ta
 
 **Deliverables**
 - Application bootstrap and user-facing investigation screens.
-- JSON repository/storage interfaces and sample scenario loader.
+- SQLite repository/storage interfaces, schema migrations, and sample JSON scenario loader.
 - Approval, rejection, and request-more-evidence flow.
 - Controlled executor that creates a local hold/quarantine task only after approval.
 - Audit event writer with hash chaining and verification.
