@@ -1,0 +1,47 @@
+# PharmaShield AI — Data Model and SQLite Contract
+
+## Storage boundaries
+- `data/runtime/pharmashield.db`: authoritative operational records.
+- SAG-managed index: retrieval only; do not query or mutate its internal tables directly.
+- `data/scenarios/*.json`: versioned synthetic fixtures.
+- `data/runtime/audit/events.jsonl`: append-only hash-chained audit.
+
+Use standard-library `sqlite3`; enable foreign keys on every connection. Use transactions for approval/execution. Store UTC timestamps as ISO-8601. Quantities use decimal strings or integer base units, never binary float for authoritative arithmetic.
+
+## Tables
+- **cases:** case_id PK, title, recall_source_id, status, created_at, updated_at.
+- **source_documents:** document_id PK, case_id FK, source_type, source_uri, filename, sha256, media_type, imported_at, metadata_json.
+- **evidence_records:** evidence_id PK, case_id FK, document_id FK nullable, record_type, original_payload_json, normalized_payload_json, provenance_json, created_at.
+- **investigations:** investigation_id PK, case_id FK, status, graph_thread_id UNIQUE, state_version, state_json, created_at, updated_at.
+- **plans:** plan_id PK, investigation_id FK, version, plan_json, evidence_snapshot_sha256, plan_sha256, verification_status, created_at, UNIQUE(investigation_id,version).
+- **approvals:** approval_id PK, plan_id FK, plan_sha256, evidence_snapshot_sha256, approver_id, decision, reason, decided_at, invalidated_at.
+- **containment_tasks:** task_id PK, plan_id FK, action_key UNIQUE, target_batch_id, target_facility_id, quantity_text nullable, unit nullable, status, created_at, created_by.
+- **tool_invocations:** invocation_id PK, investigation_id FK, tool_name, input_sha256, output_sha256, status, started_at, finished_at, error_code.
+- **schema_migrations:** version PK, applied_at, description.
+
+Indexes: evidence_records(case_id,record_type), plans(investigation_id,version), approvals(plan_id,decided_at), containment_tasks(plan_id), tool_invocations(investigation_id,started_at).
+
+## Integrity rules
+- `PRAGMA foreign_keys=ON`; configure busy timeout; validate WAL on target Windows laptop.
+- Every write is transactional; rollback on validation/audit failure.
+- Execution rechecks current plan/evidence hashes, approval, permission, and idempotency.
+- Unique action_key prevents duplicate tasks.
+- Store file path + SHA, not uploaded binaries, in DB.
+- Numbered migrations tested from empty DB and previous version.
+- Quantity and unit inseparable; unknown is NULL, not zero; incompatible units never aggregate.
+
+## Enums
+EvidenceStatus: CONFIRMED, POTENTIAL, CONFLICTING, MISSING, UNRESOLVED.
+CaseStatus: NEW, INGESTING, INVESTIGATING, AWAITING_APPROVAL, APPROVED, REJECTED, EXECUTED, BLOCKED, FAILED.
+ApprovalDecision: APPROVE, REJECT, REQUEST_MORE_EVIDENCE.
+TaskStatus: PENDING, CREATED, FAILED, CANCELLED.
+ToolStatus: STARTED, SUCCEEDED, FAILED, TIMED_OUT.
+
+## Pydantic contract minimums
+- **EvidenceReference:** evidence_id, document_id?, record_type, source_label, locator (page/sheet/row/URL), content_sha256, excerpt?.
+- **EvidenceFinding:** finding_id, subject_type/id, predicate, object_value, status, reason, evidence_refs[], confidence? (signal only; never overrides policy).
+- **ImpactLine:** batch_id, facility_id, confirmed_quantity?, potential_quantity?, unknown_quantity, unit, evidence_refs[].
+- **ResponseAction:** action_id, action_type (HOLD_TASK/QUARANTINE_TASK/NOTIFICATION_DRAFT/REQUEST_EVIDENCE), target IDs?, quantity/unit?, rationale, evidence_refs[].
+- **ApprovalRequest:** approval_id, plan_id, plan_sha256, evidence_snapshot_sha256, approver_id, decision, reason?.
+
+Trust-boundary models forbid unknown fields and preserve original values.

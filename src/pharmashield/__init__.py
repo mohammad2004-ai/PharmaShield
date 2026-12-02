@@ -1,0 +1,1 @@
+"""PharmaShield AI application package."""

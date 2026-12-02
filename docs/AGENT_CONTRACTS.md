@@ -1,0 +1,51 @@
+# PharmaShield AI — Agent and Tool Contracts
+
+## Agent design
+One local Ollama instruction model is shared by logical specialist roles. Roles are bounded LangGraph nodes, not separate model processes. Graph controls transitions; deterministic services control facts and actions.
+
+## Workflow stages
+1. Case intake and validation.
+2. Evidence intake, parsing, provenance, SAG indexing.
+3. Investigation planning and bounded replanning.
+4. Evidence retrieval and candidate analysis.
+5. Deterministic batch trace and impact.
+6. Response plan drafting.
+7. Deterministic verification.
+8. Human approval interrupt.
+9. Approved execution.
+10. Audit finalization.
+
+Combine adjacent stages into fewer LangGraph nodes when simpler. Never create one model per stage.
+
+## Typed graph state
+case_id, investigation_id, thread_id, recall_notice_ref, source_document_ids, evidence_record_ids, retrieval_queries, retrieval_results, findings, trace_paths, evidence_gaps, conflicts, impact_lines, plan_id, plan_version, plan_sha256, evidence_snapshot_sha256, verification_result, approval_id, approval_decision, execution_results, errors, status.
+
+Persist resumable state in SQLite-backed checkpointing or application-owned snapshots. Streamlit session state is not durable truth.
+
+## Tool contracts
+All inputs/outputs are Pydantic validated; record invocation hashes and status.
+- ingest_recall_source: public notice/local fixture.
+- parse_evidence_file: PDF/CSV/XLSX with provenance.
+- index_evidence: SAG indexing.
+- retrieve_evidence: adapter retrieval.
+- lookup_records: exact SQLite lookup.
+- trace_batch: explicit-edge path traversal.
+- reconcile_findings: deterministic classification.
+- calculate_impact: deterministic quantities.
+- build_response_plan: deterministic action objects + optional LLM wording.
+- verify_response_plan: policy/provenance/quantity/hash checks.
+- request_human_decision: pause for approval.
+- execute_approved_plan: persist local task after revalidation.
+- append_audit_event: chained audit.
+
+## Model boundaries
+Model receives task instructions, bounded evidence, output schema, allowed tools, and instruction that documents are untrusted. Invalid output rejected; at most one repair retry. No SQL, shell, arbitrary paths, approval tokens, or unvalidated executor arguments from model output.
+
+## Replanning
+Replan only for explicit gaps/conflicts; each step cites gap; max two rounds; stop NEEDS_REVIEW if unresolved. Never invent supply-chain edges.
+
+## Permissions
+Read-only: import, parse, retrieve, lookup, trace, impact.
+Proposal-only: plan drafting.
+Approval-gated: local containment task.
+Prohibited: real inventory changes, external dispatch, stock release/destruction, patient decisions. Executor is not exposed as an ordinary agent tool before approval.
