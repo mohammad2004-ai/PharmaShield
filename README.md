@@ -27,14 +27,16 @@ The repository is currently at the requirements and architecture definition stag
 - Python 3.11
 - Streamlit user interface
 - LangGraph workflow orchestration
-- Ollama for local model serving
-- Local instruction model selected through comparative project-specific evaluation (initial candidates include Ministral and Llama; no model is considered final yet)
+- **SAG (SQL-Retrieval Augmented Generation)** through the `zleap-sag` Python engine for event/entity-based evidence indexing and multi-hop retrieval; adoption is gated by a local integration benchmark
+- Ollama for local-only LLM and embedding model serving through its OpenAI-compatible local API
+- Local instruction and embedding models selected through comparative project-specific evaluation (no final model pair is selected yet)
+- SQLite for PharmaShield operational records and approvals; SAG's default knowledge index uses its own SQLite + LanceDB local storage
 - Pydantic for validated schemas
-- Native JSON files for structured demo records and JSONL for append-only audit events
+- JSON for versioned synthetic scenario fixtures and JSONL for append-only audit events
 - PyMuPDF for PDF ingestion; openpyxl and Python's csv module for tabular files
 - pytest and Ruff for testing and code quality
 
-The model runs locally. The application must not require paid model APIs or send project data to a cloud LLM. Ollama itself is installed and run separately from Python dependencies.
+The LLM and embedding models run locally through Ollama. The application must not require paid model APIs or send project data to a cloud LLM. Ollama itself is installed and run separately from Python dependencies. The SAG Python package is installed with pip; its default SQLite/LanceDB backend is embedded and does not require a separately installed database server. Confirm actual Ollama compatibility and resource use in the integration gate before treating SAG as production-ready.
 
 ## Hardware target
 
