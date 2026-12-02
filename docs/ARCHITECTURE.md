@@ -1,7 +1,7 @@
 # PharmaShield AI — System Architecture
 
 **Architecture baseline:** local-first, evidence-aware investigation workflow  
-**Implementation baseline:** Python 3.12, Streamlit, LangGraph, Ollama, Pydantic, native JSON/JSONL  
+**Implementation baseline:** Python 3.11, Streamlit, LangGraph, Ollama, Pydantic, native JSON/JSONL  
 **Deployment target:** one Windows 11 judging laptop (RTX 4060 8 GB VRAM, 16 GB RAM)
 
 ## 1. Architecture principles
@@ -300,7 +300,7 @@ Single Windows 11 laptop:
 
 | Decision | Baseline |
 |---|---|
-| Main language | Python 3.12 |
+| Main language | Python 3.11 |
 | UI | Streamlit |
 | Workflow | LangGraph state graph |
 | Model serving | Ollama, local only |
