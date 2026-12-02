@@ -130,6 +130,13 @@ The source data and synthetic operational records must be clearly distinguished 
 
 - [Requirements](docs/REQUIREMENTS.md)
 - [Architecture](docs/ARCHITECTURE.md)
+- [Implementation blueprint](docs/IMPLEMENTATION_BLUEPRINT.md)
+- [Data model and SQLite contract](docs/DATA_MODEL.md)
+- [Agent and tool contracts](docs/AGENT_CONTRACTS.md)
+- [SAG integration contract](docs/SAG_INTEGRATION.md)
+- [Security, approval, and audit invariants](docs/SECURITY_AND_APPROVAL.md)
+- [Test and demo plan](docs/TEST_AND_DEMO_PLAN.md)
+- [Team first coding session](docs/TEAM_START_HERE.md)
 - [Team roles](docs/TEAM_ROLES.md)
 
 ## License
