@@ -1,1 +1,135 @@
-# PharmaShield
+# PharmaShield AI
+
+**Evidence-Aware Autonomous Pharmaceutical Recall Investigation & Response**
+
+PharmaShield AI is a local-first prototype that investigates pharmaceutical recall notices against structured supply-chain and inventory records. It traces affected batches, reconciles incomplete or conflicting evidence, estimates affected quantities, and prepares containment actions for human approval.
+
+> **Safety boundary:** PharmaShield is a competition/research prototype. It does not provide diagnosis, treatment, dosage, or drug-substitution advice. It does not autonomously decide that a medicine is safe or unsafe, destroy stock, or execute sensitive actions without explicit human approval. The demo must use public and synthetic data only; never use real patient-identifiable information.
+
+## Project status
+
+The repository is currently at the requirements and architecture definition stage. Implementation status, supported formats, model selection, and performance claims will be updated only after they are implemented and tested.
+
+## Core workflow
+
+1. Import a public recall notice and synthetic pharmacy/supply-chain records.
+2. Extract product, manufacturer, recall identifier, lot/batch identifiers, dates, and recall details with source provenance.
+3. Search receipt, inventory, transfer, and downstream-distribution records for relevant batches.
+4. Reconcile confirmed matches, potential matches, conflicts, missing evidence, and unresolved records.
+5. Calculate confirmed, potential, and unknown quantities using deterministic Python logic.
+6. Generate a proposed containment plan and notification drafts.
+7. Validate the plan against evidence, policy, permissions, and data consistency.
+8. Present the versioned plan to a human reviewer.
+9. Execute only the approved, unchanged plan by creating persistent hold/quarantine task records and append-only audit events.
+
+## Technology baseline
+
+- Python 3.12
+- Streamlit user interface
+- LangGraph workflow orchestration
+- Ollama for local model serving
+- Local instruction model selected through comparative project-specific evaluation (initial candidates include Ministral and Llama; no model is considered final yet)
+- Pydantic for validated schemas
+- Native JSON files for structured demo records and JSONL for append-only audit events
+- PyMuPDF for PDF ingestion; openpyxl and Python's csv module for tabular files
+- pytest and Ruff for testing and code quality
+
+The model runs locally. The application must not require paid model APIs or send project data to a cloud LLM. Ollama itself is installed and run separately from Python dependencies.
+
+## Hardware target
+
+The primary judging machine is a Windows 11 laptop with NVIDIA RTX 4060 (8 GB VRAM) and 16 GB system RAM. Model quantization, context length, concurrency, and GPU memory use must be measured on this machine. The project should support an offline demonstration after dependencies and model weights have been installed.
+
+## Repository structure
+
+~~~text
+PharmaShield/
+├── docs/
+│   ├── ARCHITECTURE.md
+│   ├── REQUIREMENTS.md
+│   └── TEAM_ROLES.md
+├── src/
+│   └── pharmashield/
+├── data/
+│   ├── raw/
+│   ├── processed/
+│   └── scenarios/
+├── tests/
+├── artifacts/
+├── .env.example
+├── .gitignore
+├── README.md
+└── requirements.txt
+~~~
+
+Directories will be created as implementation work begins. Do not commit downloaded datasets, private records, model weights, secrets, virtual environments, or generated runtime audit data.
+
+## Setup
+
+### 1. Prerequisites
+
+- Windows 11
+- Python 3.12
+- Git
+- Ollama for Windows
+- Sufficient free disk space for the selected local model and datasets
+
+### 2. Create and activate a virtual environment
+
+PowerShell:
+
+~~~powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+~~~
+
+### 3. Install and verify Ollama
+
+Install Ollama from its official website, start the local service, then verify:
+
+~~~powershell
+ollama --version
+ollama list
+~~~
+
+The final model and exact pull command will be documented after the model evaluation gate is completed. The application must check model availability at startup and display a clear actionable error if the model is missing.
+
+### 4. Run tests
+
+~~~powershell
+pytest
+ruff check .
+~~~
+
+### 5. Run the application
+
+The application entry point will be added during implementation. This section will be updated with the exact command after the UI bootstrap is committed.
+
+## Data sources and data policy
+
+- **FDA/openFDA drug recall information:** public recall notices and associated product/lot details, subject to source-field limitations and the official API documentation.
+- **TRACE-X-Bench:** candidate synthetic pharmaceutical supply-chain data. Its schema, license, provenance, and ability to map to the project entities must be verified before adoption.
+- **PharmaShield scenario data:** project-generated synthetic receipts, stock balances, transfers, distribution/sales events, missing records, and conflicting records used to connect recall notices to a reproducible pharmacy network.
+
+The source data and synthetic operational records must be clearly distinguished in the UI and exported reports. A public recall notice is not proof that a particular local pharmacy holds the affected batch. Missing links must remain explicitly unknown; the system must never invent a traceability path.
+
+## Human approval and audit guarantees
+
+- No hold, quarantine, notification dispatch, or other consequential action is executed before an authorized human approval.
+- Approval is bound to a specific plan version and evidence snapshot.
+- Any material change to evidence, quantities, destinations, or proposed actions invalidates the previous approval.
+- Rejected, pending, failed, and completed actions are recorded distinctly.
+- Execution is idempotent: repeating the same approved request must not create duplicate actions.
+- Audit events are append-only JSONL records with timestamps, actor/action metadata, evidence references, and integrity hashes.
+
+## Documentation
+
+- [Requirements](docs/REQUIREMENTS.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Team roles](docs/TEAM_ROLES.md)
+
+## License
+
+No license has been selected yet. Until a license is added, all rights are reserved by default.
