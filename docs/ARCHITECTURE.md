@@ -167,7 +167,7 @@ Display evidence, uncertainty, impact, action targets, and expected effect. Supp
 Approval stores approver identity (demo identity), timestamp, plan version, and evidence snapshot hash. Any material plan change invalidates approval and returns the workflow to verification/approval.
 
 ### 3.11 Controlled action executor
-The only MVP action effect is a persistent local hold/quarantine task record in the project's own JSON store, plus an audit event. It does not update real pharmacy inventory or contact external parties.
+The only MVP action effect is a persistent local hold/quarantine task record in PharmaShield's operational SQLite database, plus an audit event. It does not update real pharmacy inventory or contact external parties.
 
 - Require a valid approval token/reference.
 - Recheck plan/evidence hashes immediately before execution.
@@ -270,14 +270,14 @@ Do not store unvalidated arbitrary model output as authoritative state.
 
 At least two real tool integrations must be demonstrable:
 1. **Recall/document retrieval tool:** fetches or reads a public recall notice or uploaded evidence file.
-2. **Inventory/batch lookup tool:** queries the local structured supply-chain/inventory JSON records.
+2. **Inventory/batch lookup tool:** queries the local structured supply-chain/inventory records through the operational SQLite repository.
 3. **Containment action tool:** after approval, persists a hold/quarantine task in the local operational store and verifies the saved record.
 
 The third tool is the demonstrable action. Describe it accurately as a local simulated operational record, not a live pharmacy system integration.
 
 ## 7. Model strategy
 
-- Ollama serves one selected quantized model locally.
+- Ollama serves one selected quantized instruction model locally and a separately selected local embedding model for SAG. Avoid concurrent model loading until memory measurements prove it is safe.
 - Candidate selection is an evaluation decision, not an architectural dependency.
 - The graph uses the model for extraction, ambiguity handling, investigation suggestions, and natural-language drafts.
 - Deterministic tools handle exact matching, graph traversal, arithmetic, validation, authorization, approval, and execution.
