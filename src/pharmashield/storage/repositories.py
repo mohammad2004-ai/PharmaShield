@@ -10,6 +10,7 @@ from typing import TypeVar
 from pharmashield.config import StorageConfig
 from pharmashield.domain.enums import ApprovalDecision, CaseStatus, TaskStatus, ToolStatus
 from pharmashield.domain.models import (
+    PLAN_VERIFICATION_PASSED_STATUS,
     ApprovalRecord,
     CaseRecord,
     ContainmentTaskRecord,
@@ -26,12 +27,14 @@ from pharmashield.domain.utils import (
     validate_sha256_hex,
 )
 from pharmashield.exceptions import (
+    ApprovalAuthorizationError,
     DataValidationError,
     DuplicateRecordError,
     IntegrityViolationError,
     RecordNotFoundError,
     StorageError,
 )
+from pharmashield.storage._approval_grant import consume_gateway_approval_grant
 from pharmashield.storage.connection import DatabaseManager
 from pharmashield.storage.migrations import MigrationRunner
 
@@ -811,6 +814,15 @@ class PlanRepository(BaseRepository):
             )
             if rowcount == 0:
                 raise RecordNotFoundError(f"Plan {plan_id!r} was not found.")
+            if cleaned != PLAN_VERIFICATION_PASSED_STATUS:
+                tx.execute(
+                    """
+                    UPDATE approvals
+                    SET invalidated_at = ?
+                    WHERE plan_id = ? AND invalidated_at IS NULL;
+                    """,
+                    (utc_now_iso(), plan_id),
+                )
             updated = self.get_by_id(plan_id, conn=tx)
             assert updated is not None
             return updated
@@ -837,9 +849,15 @@ class ApprovalRepository(BaseRepository):
         self,
         record: ApprovalRecord,
         *,
+        authorization_grant: object | None = None,
         conn: sqlite3.Connection | None = None,
     ) -> ApprovalRecord:
-        """Persist a human approval decision bound to the latest plan version and hashes."""
+        """Persist a human approval decision only with a verified ApprovalGateway grant.
+
+        Direct calls bypassing ApprovalGateway fail closed. APPROVE decisions also
+        require the referenced plan's deterministic verification_status to be 'PASSED'.
+        """
+        consume_gateway_approval_grant(authorization_grant, record)
         with self._db.transaction(conn) as tx:
             plan_row = tx.execute(
                 """
@@ -876,6 +894,16 @@ class ApprovalRepository(BaseRepository):
                         f"Cannot approve superseded plan {plan.plan_id!r} "
                         f"(version {plan.version} < latest {int(max_row['max_version'])})."
                     )
+
+            if (
+                record.decision == ApprovalDecision.APPROVE
+                and plan.verification_status != PLAN_VERIFICATION_PASSED_STATUS
+            ):
+                raise IntegrityViolationError(
+                    f"Cannot record APPROVE for plan {plan.plan_id!r}: deterministic "
+                    f"verification_status is {plan.verification_status!r}, "
+                    f"expected {PLAN_VERIFICATION_PASSED_STATUS!r}."
+                )
 
             if (
                 not hmac.compare_digest(plan.plan_sha256, record.plan_sha256)
@@ -989,13 +1017,14 @@ class ApprovalRepository(BaseRepository):
         self,
         plan_id: str,
         *,
+        verify_approver: Callable[[ApprovalRecord], bool] | None = None,
         conn: sqlite3.Connection | None = None,
     ) -> ApprovalRecord:
-        """Verify that `plan_id` has a valid, unrevoked, latest-version APPROVE decision.
+        """Verify that `plan_id` passed deterministic checks and has an active APPROVE.
 
-        Enforces all human-approval gate invariants inside an atomic read/write
-        transaction so concurrent plan or evidence mutations cannot slip between
-        verification and containment task creation.
+        Enforces all human-approval and deterministic-verification invariants inside an
+        atomic read/write transaction so concurrent plan, verification_status, or
+        evidence mutations cannot slip between verification and containment task creation.
         """
         with self._db.transaction(conn) as tx:
             plan_row = tx.execute(
@@ -1019,6 +1048,13 @@ class ApprovalRepository(BaseRepository):
                     f"Cannot create containment task: plan {plan_id!r} failed integrity check: "
                     f"{exc}"
                 ) from exc
+
+            if plan.verification_status != PLAN_VERIFICATION_PASSED_STATUS:
+                raise IntegrityViolationError(
+                    f"Cannot create containment task: plan {plan_id!r} has "
+                    f"verification_status={plan.verification_status!r}; "
+                    f"{PLAN_VERIFICATION_PASSED_STATUS!r} is required."
+                )
 
             computed_plan_sha = sha256_text(plan.plan_json)
             if not hmac.compare_digest(plan.plan_sha256, computed_plan_sha):
@@ -1141,6 +1177,12 @@ class ApprovalRepository(BaseRepository):
                     f"{approval.approval_id!r}; re-approval is required."
                 )
 
+            if verify_approver is not None and verify_approver(approval) is not True:
+                raise ApprovalAuthorizationError(
+                    f"Cannot create containment task: approver {approval.approver_id!r} "
+                    f"failed live execution-time authorization check."
+                )
+
             return approval
 
     def invalidate(
@@ -1192,12 +1234,17 @@ class ContainmentTaskRepository(BaseRepository):
         self,
         record: ContainmentTaskRecord,
         *,
+        verify_approver: Callable[[ApprovalRecord], bool] | None = None,
         conn: sqlite3.Connection | None = None,
     ) -> ContainmentTaskRecord:
-        """Persist a local containment task only after verifying active APPROVE authorization."""
+        """Persist a local containment task after verifying PASSED plan and APPROVE gate."""
         approvals = ApprovalRepository(self._db)
         with self._db.transaction(conn) as tx:
-            approvals.verify_execution_approval(record.plan_id, conn=tx)
+            approvals.verify_execution_approval(
+                record.plan_id,
+                verify_approver=verify_approver,
+                conn=tx,
+            )
             self._execute_write(
                 """
                 INSERT INTO containment_tasks (

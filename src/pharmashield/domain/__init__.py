@@ -8,7 +8,9 @@ from pharmashield.domain.enums import (
     ToolStatus,
 )
 from pharmashield.domain.models import (
+    PLAN_VERIFICATION_PASSED_STATUS,
     ApprovalRecord,
+    ApprovalRequest,
     CaseRecord,
     ContainmentTaskRecord,
     EvidenceRecord,
@@ -38,12 +40,14 @@ from pharmashield.domain.utils import (
 __all__ = [
     "ApprovalDecision",
     "ApprovalRecord",
+    "ApprovalRequest",
     "CaseRecord",
     "CaseStatus",
     "ContainmentTaskRecord",
     "EvidenceRecord",
     "EvidenceStatus",
     "InvestigationRecord",
+    "PLAN_VERIFICATION_PASSED_STATUS",
     "PlanRecord",
     "Quantity",
     "SchemaMigrationRecord",

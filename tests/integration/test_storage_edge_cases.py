@@ -9,7 +9,7 @@ import pytest
 from pharmashield.config import DEFAULT_DB_PATH, StorageConfig
 from pharmashield.domain import (
     ApprovalDecision,
-    ApprovalRecord,
+    ApprovalRequest,
     CaseRecord,
     CaseStatus,
     ContainmentTaskRecord,
@@ -23,7 +23,28 @@ from pharmashield.domain import (
     utc_now_iso,
 )
 from pharmashield.exceptions import IntegrityViolationError
+from pharmashield.services import (
+    ActorSource,
+    ApprovalGateway,
+    ApprovalSubmissionContext,
+    AuthorizationCheckResult,
+)
 from pharmashield.storage import DatabaseManager, StorageContext, initialize_database
+
+
+class _VerifiedEdgeApprover:
+    """Test-only explicit human approver authorizer for edge-case tests."""
+
+    def verify_approver(
+        self,
+        *,
+        request: ApprovalRequest,
+        context: ApprovalSubmissionContext,
+    ) -> AuthorizationCheckResult:
+        authorized = (
+            request.approver_id == "approver-demo" and context.session_id == "edge-session"
+        )
+        return AuthorizationCheckResult(authorized=authorized, reason="Edge test session check.")
 
 
 def test_default_runtime_path_bootstrap_from_empty_directory(
@@ -185,16 +206,22 @@ def test_repository_update_and_query_methods_coverage(tmp_path: Path) -> None:
     )
     assert ctx.plans.list_by_investigation(inv.investigation_id) == [verified_plan]
 
-    appr = ctx.approvals.create(
-        ApprovalRecord(
+    gateway = ApprovalGateway(ctx, authorizer=_VerifiedEdgeApprover())
+    appr = gateway.submit_decision(
+        ApprovalRequest(
             approval_id="appr-edge-1",
             plan_id=plan.plan_id,
             plan_sha256=plan.plan_sha256,
             evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
             approver_id="approver-demo",
             decision=ApprovalDecision.APPROVE,
-            decided_at=now,
-        )
+        ),
+        context=ApprovalSubmissionContext(
+            actor_id="approver-demo",
+            actor_source=ActorSource.HUMAN_SESSION,
+            session_id="edge-session",
+        ),
+        decided_at=now,
     )
     assert ctx.approvals.list_by_plan(plan.plan_id) == [appr]
 

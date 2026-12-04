@@ -11,6 +11,7 @@ from pharmashield.config import StorageConfig
 from pharmashield.domain import (
     ApprovalDecision,
     ApprovalRecord,
+    ApprovalRequest,
     CaseRecord,
     CaseStatus,
     ContainmentTaskRecord,
@@ -31,7 +32,30 @@ from pharmashield.exceptions import (
     IntegrityViolationError,
     RecordNotFoundError,
 )
+from pharmashield.services import (
+    ActorSource,
+    ApprovalGateway,
+    ApprovalSubmissionContext,
+    AuthorizationCheckResult,
+)
 from pharmashield.storage import DatabaseManager, StorageContext
+
+
+class _VerifiedTestApprover:
+    """Test-only explicit human approver authorizer for repository integration tests."""
+
+    def __init__(self, allowed_actors: set[str]) -> None:
+        self._allowed = allowed_actors
+
+    def verify_approver(
+        self,
+        *,
+        request: ApprovalRequest,
+        context: ApprovalSubmissionContext,
+    ) -> AuthorizationCheckResult:
+        if request.approver_id in self._allowed and context.session_id == "test-session":
+            return AuthorizationCheckResult(authorized=True, reason="Verified test session.")
+        return AuthorizationCheckResult(authorized=False, reason="Unauthorized test actor.")
 
 
 def _make_storage(db_path: Path) -> StorageContext:
@@ -144,9 +168,10 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
     )
     assert updated_inv.state_version == 1
 
-    # Approval bound to plan hashes + later invalidation
-    approval = ctx.approvals.create(
-        ApprovalRecord(
+    # Approval bound to plan hashes + later invalidation via ApprovalGateway
+    gateway = ApprovalGateway(ctx, authorizer=_VerifiedTestApprover({"approver-demo-1"}))
+    approval = gateway.submit_decision(
+        ApprovalRequest(
             approval_id="appr-synth-01",
             plan_id=plan.plan_id,
             plan_sha256=plan.plan_sha256,
@@ -154,9 +179,15 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
             approver_id="approver-demo-1",
             decision=ApprovalDecision.APPROVE,
             reason="Verified synthetic batch match",
-            decided_at=now,
-        )
+        ),
+        context=ApprovalSubmissionContext(
+            actor_id="approver-demo-1",
+            actor_source=ActorSource.HUMAN_SESSION,
+            session_id="test-session",
+        ),
+        decided_at=now,
     )
+    assert isinstance(approval, ApprovalRecord)
     assert ctx.approvals.get_active_for_plan(plan.plan_id) == approval
 
     # Containment tasks: one with exact decimal quantity+unit, one with unknown quantity (NULL)
@@ -355,17 +386,23 @@ def test_foreign_keys_block_nonexistent_references_and_cross_case_links(tmp_path
         )
 
     # Non-existent plan_id on approvals & containment_tasks
+    gateway = ApprovalGateway(ctx, authorizer=_VerifiedTestApprover({"approver-1"}))
     with pytest.raises(IntegrityViolationError):
-        ctx.approvals.create(
-            ApprovalRecord(
+        gateway.submit_decision(
+            ApprovalRequest(
                 approval_id="appr-orphan",
                 plan_id="nonexistent-plan",
                 plan_sha256="a" * 64,
                 evidence_snapshot_sha256="b" * 64,
                 approver_id="approver-1",
                 decision=ApprovalDecision.APPROVE,
-                decided_at=now,
-            )
+            ),
+            context=ApprovalSubmissionContext(
+                actor_id="approver-1",
+                actor_source=ActorSource.HUMAN_SESSION,
+                session_id="test-session",
+            ),
+            decided_at=now,
         )
 
     with pytest.raises(IntegrityViolationError):
@@ -465,16 +502,24 @@ def test_unique_constraints_and_approval_hash_binding(tmp_path: Path) -> None:
         )
 
     # Record valid human approval before creating containment task to test action_key uniqueness
-    ctx.approvals.create(
-        ApprovalRecord(
+    gateway = ApprovalGateway(
+        ctx, authorizer=_VerifiedTestApprover({"approver-demo", "approver-1"})
+    )
+    gateway.submit_decision(
+        ApprovalRequest(
             approval_id="appr-unique-test",
             plan_id=plan.plan_id,
             plan_sha256=plan.plan_sha256,
             evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
             approver_id="approver-demo",
             decision=ApprovalDecision.APPROVE,
-            decided_at=now,
-        )
+        ),
+        context=ApprovalSubmissionContext(
+            actor_id="approver-demo",
+            actor_source=ActorSource.HUMAN_SESSION,
+            session_id="test-session",
+        ),
+        decided_at=now,
     )
 
     # Duplicate action_key on containment_tasks prevents duplicate execution
@@ -510,16 +555,21 @@ def test_unique_constraints_and_approval_hash_binding(tmp_path: Path) -> None:
 
     # Approval with mismatched plan_sha256 must fail
     with pytest.raises(IntegrityViolationError):
-        ctx.approvals.create(
-            ApprovalRecord(
+        gateway.submit_decision(
+            ApprovalRequest(
                 approval_id="appr-bad-hash",
                 plan_id=plan.plan_id,
                 plan_sha256="f" * 64,
                 evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
                 approver_id="approver-1",
                 decision=ApprovalDecision.APPROVE,
-                decided_at=now,
-            )
+            ),
+            context=ApprovalSubmissionContext(
+                actor_id="approver-1",
+                actor_source=ActorSource.HUMAN_SESSION,
+                session_id="test-session",
+            ),
+            decided_at=now,
         )
 
     # Updating non-existent records raises RecordNotFoundError

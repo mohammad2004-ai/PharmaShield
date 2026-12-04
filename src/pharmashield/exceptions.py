@@ -41,3 +41,7 @@ class DuplicateRecordError(StorageError):
 
 class IntegrityViolationError(StorageError):
     """Raised when foreign key, check, or relational integrity constraints fail."""
+
+
+class ApprovalAuthorizationError(IntegrityViolationError):
+    """Raised when an approval or execution lacks trusted authorization or gateway proof."""

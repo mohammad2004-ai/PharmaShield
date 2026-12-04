@@ -12,6 +12,7 @@ from pharmashield.config import StorageConfig
 from pharmashield.domain import (
     ApprovalDecision,
     ApprovalRecord,
+    ApprovalRequest,
     CaseRecord,
     CaseStatus,
     ContainmentTaskRecord,
@@ -25,7 +26,59 @@ from pharmashield.domain import (
     utc_now_iso,
 )
 from pharmashield.exceptions import DataValidationError, IntegrityViolationError
+from pharmashield.services import (
+    ActorSource,
+    ApprovalGateway,
+    ApprovalSubmissionContext,
+    AuthorizationCheckResult,
+)
 from pharmashield.storage import DatabaseManager, StorageContext, initialize_database
+
+
+class _VerifiedSecurityTestApprover:
+    """Test-only explicit human approver authorizer for V2 security regression tests."""
+
+    def verify_approver(
+        self,
+        *,
+        request: ApprovalRequest,
+        context: ApprovalSubmissionContext,
+    ) -> AuthorizationCheckResult:
+        if request.approver_id in {"approver-demo", "human-approver-1"} and (
+            context.session_id == "sec-test-session"
+        ):
+            return AuthorizationCheckResult(authorized=True, reason="Verified test approver.")
+        return AuthorizationCheckResult(authorized=False, reason="Unauthorized test actor.")
+
+
+def _submit_test_approval(
+    ctx: StorageContext,
+    plan: PlanRecord,
+    *,
+    approval_id: str,
+    decision: ApprovalDecision,
+    decided_at: str,
+    approver_id: str = "approver-demo",
+    reason: str | None = None,
+) -> ApprovalRecord:
+    gateway = ApprovalGateway(ctx, authorizer=_VerifiedSecurityTestApprover())
+    return gateway.submit_decision(
+        ApprovalRequest(
+            approval_id=approval_id,
+            plan_id=plan.plan_id,
+            plan_sha256=plan.plan_sha256,
+            evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
+            approver_id=approver_id,
+            decision=decision,
+            reason=reason,
+        ),
+        context=ApprovalSubmissionContext(
+            actor_id=approver_id,
+            actor_source=ActorSource.HUMAN_SESSION,
+            session_id="sec-test-session",
+        ),
+        decided_at=decided_at,
+    )
 
 
 def _setup_base_investigation(
@@ -280,17 +333,13 @@ def test_containment_task_blocked_for_non_approve_decisions(
             created_at=now,
         )
     )
-    ctx.approvals.create(
-        ApprovalRecord(
-            approval_id=f"appr-{decision.value}",
-            plan_id=plan.plan_id,
-            plan_sha256=plan.plan_sha256,
-            evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
-            approver_id="approver-demo",
-            decision=decision,
-            reason="Not approved",
-            decided_at=now,
-        )
+    _submit_test_approval(
+        ctx,
+        plan,
+        approval_id=f"appr-{decision.value}",
+        decision=decision,
+        decided_at=now,
+        reason="Not approved",
     )
 
     # get_active_for_plan returns the decision record, yet execution must stay blocked!
@@ -322,16 +371,12 @@ def test_containment_task_blocked_when_approval_invalidated_or_superseded_by_rej
             created_at=t1,
         )
     )
-    appr = ctx.approvals.create(
-        ApprovalRecord(
-            approval_id="appr-1",
-            plan_id=plan.plan_id,
-            plan_sha256=plan.plan_sha256,
-            evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
-            approver_id="approver-demo",
-            decision=ApprovalDecision.APPROVE,
-            decided_at=t1,
-        )
+    appr = _submit_test_approval(
+        ctx,
+        plan,
+        approval_id="appr-1",
+        decision=ApprovalDecision.APPROVE,
+        decided_at=t1,
     )
     ctx.approvals.invalidate(appr.approval_id, invalidated_at=t2)
 
@@ -339,28 +384,20 @@ def test_containment_task_blocked_when_approval_invalidated_or_superseded_by_rej
         ctx.containment_tasks.create(_make_task(plan.plan_id, ts=t2, suffix="after-inv"))
 
     # Also test APPROVE followed later by REJECT on the same plan
-    ctx.approvals.create(
-        ApprovalRecord(
-            approval_id="appr-2-approve",
-            plan_id=plan.plan_id,
-            plan_sha256=plan.plan_sha256,
-            evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
-            approver_id="approver-demo",
-            decision=ApprovalDecision.APPROVE,
-            decided_at="2026-12-04T12:02:00Z",
-        )
+    _submit_test_approval(
+        ctx,
+        plan,
+        approval_id="appr-2-approve",
+        decision=ApprovalDecision.APPROVE,
+        decided_at="2026-12-04T12:02:00Z",
     )
-    ctx.approvals.create(
-        ApprovalRecord(
-            approval_id="appr-3-reject",
-            plan_id=plan.plan_id,
-            plan_sha256=plan.plan_sha256,
-            evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
-            approver_id="approver-demo",
-            decision=ApprovalDecision.REJECT,
-            reason="Revoked before execution",
-            decided_at="2026-12-04T12:03:00Z",
-        )
+    _submit_test_approval(
+        ctx,
+        plan,
+        approval_id="appr-3-reject",
+        decision=ApprovalDecision.REJECT,
+        decided_at="2026-12-04T12:03:00Z",
+        reason="Revoked before execution",
     )
     with pytest.raises(IntegrityViolationError, match="REJECT"):
         ctx.containment_tasks.create(_make_task(plan.plan_id, ts=t2, suffix="after-rej"))
@@ -398,16 +435,12 @@ def test_containment_task_blocked_when_approval_belongs_to_another_plan(tmp_path
         )
     )
     # Approve only plan-1
-    ctx.approvals.create(
-        ApprovalRecord(
-            approval_id="appr-plan1-only",
-            plan_id=plan1.plan_id,
-            plan_sha256=plan1.plan_sha256,
-            evidence_snapshot_sha256=plan1.evidence_snapshot_sha256,
-            approver_id="approver-demo",
-            decision=ApprovalDecision.APPROVE,
-            decided_at=now,
-        )
+    _submit_test_approval(
+        ctx,
+        plan1,
+        approval_id="appr-plan1-only",
+        decision=ApprovalDecision.APPROVE,
+        decided_at=now,
     )
 
     with pytest.raises(IntegrityViolationError, match="no active approval"):
@@ -431,16 +464,12 @@ def test_containment_task_blocked_when_plan_hash_diverges_from_approval(tmp_path
             created_at=now,
         )
     )
-    ctx.approvals.create(
-        ApprovalRecord(
-            approval_id="appr-hash-test",
-            plan_id=plan.plan_id,
-            plan_sha256=plan.plan_sha256,
-            evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
-            approver_id="approver-demo",
-            decision=ApprovalDecision.APPROVE,
-            decided_at=now,
-        )
+    _submit_test_approval(
+        ctx,
+        plan,
+        approval_id="appr-hash-test",
+        decision=ApprovalDecision.APPROVE,
+        decided_at=now,
     )
 
     # Case A: plan_json changed in DB without updating plan_sha256
@@ -481,16 +510,12 @@ def test_containment_task_blocked_when_evidence_changes_after_approval(tmp_path:
             created_at=t1,
         )
     )
-    appr = ctx.approvals.create(
-        ApprovalRecord(
-            approval_id="appr-ev-test",
-            plan_id=plan.plan_id,
-            plan_sha256=plan.plan_sha256,
-            evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
-            approver_id="approver-demo",
-            decision=ApprovalDecision.APPROVE,
-            decided_at=t1,
-        )
+    appr = _submit_test_approval(
+        ctx,
+        plan,
+        approval_id="appr-ev-test",
+        decision=ApprovalDecision.APPROVE,
+        decided_at=t1,
     )
 
     # New evidence added after approval must invalidate approval and block task creation
@@ -537,16 +562,12 @@ def test_containment_task_blocked_when_evidence_changes_after_approval(tmp_path:
             created_at=t3,
         )
     )
-    ctx.approvals.create(
-        ApprovalRecord(
-            approval_id="appr-ev-v2",
-            plan_id=plan_v2.plan_id,
-            plan_sha256=plan_v2.plan_sha256,
-            evidence_snapshot_sha256=plan_v2.evidence_snapshot_sha256,
-            approver_id="approver-demo",
-            decision=ApprovalDecision.APPROVE,
-            decided_at=t3,
-        )
+    _submit_test_approval(
+        ctx,
+        plan_v2,
+        approval_id="appr-ev-v2",
+        decision=ApprovalDecision.APPROVE,
+        decided_at=t3,
     )
     ctx.source_documents.create(
         SourceDocumentRecord(
@@ -584,16 +605,12 @@ def test_containment_task_blocked_when_reusing_old_approval_after_new_plan_versi
             created_at=t1,
         )
     )
-    appr_v1 = ctx.approvals.create(
-        ApprovalRecord(
-            approval_id="appr-v1",
-            plan_id=plan_v1.plan_id,
-            plan_sha256=plan_v1.plan_sha256,
-            evidence_snapshot_sha256=plan_v1.evidence_snapshot_sha256,
-            approver_id="approver-demo",
-            decision=ApprovalDecision.APPROVE,
-            decided_at=t1,
-        )
+    appr_v1 = _submit_test_approval(
+        ctx,
+        plan_v1,
+        approval_id="appr-v1",
+        decision=ApprovalDecision.APPROVE,
+        decided_at=t1,
     )
 
     # Create Plan v2 for the same investigation
@@ -651,17 +668,14 @@ def test_containment_task_succeeds_with_valid_matching_human_approval(tmp_path: 
             created_at=t2,
         )
     )
-    ctx.approvals.create(
-        ApprovalRecord(
-            approval_id="appr-approved",
-            plan_id=plan.plan_id,
-            plan_sha256=plan.plan_sha256,
-            evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
-            approver_id="human-approver-1",
-            decision=ApprovalDecision.APPROVE,
-            reason="Verified batch match and quantity",
-            decided_at=t3,
-        )
+    _submit_test_approval(
+        ctx,
+        plan,
+        approval_id="appr-approved",
+        decision=ApprovalDecision.APPROVE,
+        decided_at=t3,
+        approver_id="human-approver-1",
+        reason="Verified batch match and quantity",
     )
 
     task = ctx.containment_tasks.create(_make_task(plan.plan_id, ts=t3, suffix="ok"))
@@ -690,16 +704,13 @@ def test_concurrent_invalidation_and_containment_task_creation_preserve_invarian
             created_at=now,
         )
     )
-    appr = ctx.approvals.create(
-        ApprovalRecord(
-            approval_id="appr-race",
-            plan_id=plan.plan_id,
-            plan_sha256=plan.plan_sha256,
-            evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
-            approver_id="human-approver-1",
-            decision=ApprovalDecision.APPROVE,
-            decided_at=now,
-        )
+    appr = _submit_test_approval(
+        ctx,
+        plan,
+        approval_id="appr-race",
+        decision=ApprovalDecision.APPROVE,
+        decided_at=now,
+        approver_id="human-approver-1",
     )
 
     barrier = threading.Barrier(2)

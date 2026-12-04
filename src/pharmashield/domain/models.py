@@ -24,6 +24,8 @@ from pharmashield.domain.utils import (
 )
 from pharmashield.exceptions import DataValidationError
 
+PLAN_VERIFICATION_PASSED_STATUS = "PASSED"
+
 
 def _require_non_empty_str(value: object, *, field_name: str) -> str:
     if not isinstance(value, str) or not value.strip():
@@ -251,6 +253,38 @@ class PlanRecord(BaseModel):
                 f"(expected {expected_sha256}, got {self.plan_sha256})."
             )
         return self
+
+
+class ApprovalRequest(BaseModel):
+    """Boundary schema for a human approval submission per docs/DATA_MODEL.md."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    approval_id: str
+    plan_id: str
+    plan_sha256: str
+    evidence_snapshot_sha256: str
+    approver_id: str
+    decision: ApprovalDecision
+    reason: str | None = None
+
+    @field_validator("approval_id", "plan_id", "approver_id")
+    @classmethod
+    def _non_empty(cls, value: str, info: Any) -> str:
+        return _require_non_empty_str(value, field_name=info.field_name)
+
+    @field_validator("plan_sha256", "evidence_snapshot_sha256")
+    @classmethod
+    def _validate_hashes(cls, value: str, info: Any) -> str:
+        return validate_sha256_hex(value, field_name=info.field_name)
+
+    @field_validator("reason")
+    @classmethod
+    def _optional_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped if stripped else None
 
 
 class ApprovalRecord(BaseModel):
