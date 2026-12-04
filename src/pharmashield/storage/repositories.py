@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import sqlite3
 from collections.abc import Callable
 from typing import TypeVar
@@ -18,7 +19,12 @@ from pharmashield.domain.models import (
     SourceDocumentRecord,
     ToolInvocationRecord,
 )
-from pharmashield.domain.utils import normalize_utc_iso8601, utc_now_iso, validate_sha256_hex
+from pharmashield.domain.utils import (
+    normalize_utc_iso8601,
+    sha256_text,
+    utc_now_iso,
+    validate_sha256_hex,
+)
 from pharmashield.exceptions import (
     DataValidationError,
     DuplicateRecordError,
@@ -40,6 +46,28 @@ def _translate_sqlite_error(exc: sqlite3.Error, *, context: str) -> StorageError
             return DuplicateRecordError(f"{context}: {message}")
         return IntegrityViolationError(f"{context}: {message}")
     return StorageError(f"{context}: {message}")
+
+
+def _invalidate_case_approvals(
+    tx: sqlite3.Connection,
+    case_id: str,
+    invalidated_at: str,
+) -> None:
+    """Invalidate active approvals for all plans under a case when evidence changes."""
+    tx.execute(
+        """
+        UPDATE approvals
+        SET invalidated_at = ?
+        WHERE invalidated_at IS NULL
+          AND plan_id IN (
+              SELECT p.plan_id
+              FROM plans AS p
+              INNER JOIN investigations AS i ON i.investigation_id = p.investigation_id
+              WHERE i.case_id = ?
+          );
+        """,
+        (invalidated_at, case_id),
+    )
 
 
 class BaseRepository:
@@ -246,29 +274,31 @@ class SourceDocumentRepository(BaseRepository):
         *,
         conn: sqlite3.Connection | None = None,
     ) -> SourceDocumentRecord:
-        """Persist source document metadata (URI/path and SHA-256 only)."""
-        self._execute_write(
-            """
-            INSERT INTO source_documents (
-                document_id, case_id, source_type, source_uri, filename,
-                sha256, media_type, imported_at, metadata_json
+        """Persist source document metadata and invalidate active case approvals."""
+        with self._db.transaction(conn) as tx:
+            self._execute_write(
+                """
+                INSERT INTO source_documents (
+                    document_id, case_id, source_type, source_uri, filename,
+                    sha256, media_type, imported_at, metadata_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    record.document_id,
+                    record.case_id,
+                    record.source_type,
+                    record.source_uri,
+                    record.filename,
+                    record.sha256,
+                    record.media_type,
+                    record.imported_at,
+                    record.metadata_json,
+                ),
+                context=f"create source_document {record.document_id!r}",
+                conn=tx,
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-            """,
-            (
-                record.document_id,
-                record.case_id,
-                record.source_type,
-                record.source_uri,
-                record.filename,
-                record.sha256,
-                record.media_type,
-                record.imported_at,
-                record.metadata_json,
-            ),
-            context=f"create source_document {record.document_id!r}",
-            conn=conn,
-        )
+            _invalidate_case_approvals(tx, record.case_id, utc_now_iso())
         return record
 
     def get_by_id(
@@ -356,28 +386,30 @@ class EvidenceRecordRepository(BaseRepository):
         *,
         conn: sqlite3.Connection | None = None,
     ) -> EvidenceRecord:
-        """Insert an evidence record retaining original/normalized payloads and provenance."""
-        self._execute_write(
-            """
-            INSERT INTO evidence_records (
-                evidence_id, case_id, document_id, record_type,
-                original_payload_json, normalized_payload_json, provenance_json, created_at
+        """Insert an evidence record and invalidate any active approvals on the case."""
+        with self._db.transaction(conn) as tx:
+            self._execute_write(
+                """
+                INSERT INTO evidence_records (
+                    evidence_id, case_id, document_id, record_type,
+                    original_payload_json, normalized_payload_json, provenance_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    record.evidence_id,
+                    record.case_id,
+                    record.document_id,
+                    record.record_type,
+                    record.original_payload_json,
+                    record.normalized_payload_json,
+                    record.provenance_json,
+                    record.created_at,
+                ),
+                context=f"create evidence_record {record.evidence_id!r}",
+                conn=tx,
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
-            """,
-            (
-                record.evidence_id,
-                record.case_id,
-                record.document_id,
-                record.record_type,
-                record.original_payload_json,
-                record.normalized_payload_json,
-                record.provenance_json,
-                record.created_at,
-            ),
-            context=f"create evidence_record {record.evidence_id!r}",
-            conn=conn,
-        )
+            _invalidate_case_approvals(tx, record.case_id, utc_now_iso())
         return record
 
     def get_by_id(
@@ -637,28 +669,42 @@ class PlanRepository(BaseRepository):
         *,
         conn: sqlite3.Connection | None = None,
     ) -> PlanRecord:
-        """Persist a versioned response plan."""
-        self._execute_write(
-            """
-            INSERT INTO plans (
-                plan_id, investigation_id, version, plan_json,
-                evidence_snapshot_sha256, plan_sha256, verification_status, created_at
+        """Persist a versioned response plan and invalidate prior-version approvals."""
+        with self._db.transaction(conn) as tx:
+            self._execute_write(
+                """
+                INSERT INTO plans (
+                    plan_id, investigation_id, version, plan_json,
+                    evidence_snapshot_sha256, plan_sha256, verification_status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    record.plan_id,
+                    record.investigation_id,
+                    record.version,
+                    record.plan_json,
+                    record.evidence_snapshot_sha256,
+                    record.plan_sha256,
+                    record.verification_status,
+                    record.created_at,
+                ),
+                context=f"create plan {record.plan_id!r}",
+                conn=tx,
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
-            """,
-            (
-                record.plan_id,
-                record.investigation_id,
-                record.version,
-                record.plan_json,
-                record.evidence_snapshot_sha256,
-                record.plan_sha256,
-                record.verification_status,
-                record.created_at,
-            ),
-            context=f"create plan {record.plan_id!r}",
-            conn=conn,
-        )
+            tx.execute(
+                """
+                UPDATE approvals
+                SET invalidated_at = ?
+                WHERE invalidated_at IS NULL
+                  AND plan_id IN (
+                      SELECT plan_id
+                      FROM plans
+                      WHERE investigation_id = ? AND version < ?
+                  );
+                """,
+                (utc_now_iso(), record.investigation_id, record.version),
+            )
         return record
 
     def get_by_id(
@@ -793,28 +839,62 @@ class ApprovalRepository(BaseRepository):
         *,
         conn: sqlite3.Connection | None = None,
     ) -> ApprovalRecord:
-        """Persist an approval decision bound to the referenced plan's hashes."""
+        """Persist a human approval decision bound to the latest plan version and hashes."""
         with self._db.transaction(conn) as tx:
-            plan = tx.execute(
+            plan_row = tx.execute(
                 """
-                SELECT plan_sha256, evidence_snapshot_sha256
+                SELECT plan_id, investigation_id, version, plan_json,
+                       evidence_snapshot_sha256, plan_sha256, verification_status, created_at
                 FROM plans
                 WHERE plan_id = ?;
                 """,
                 (record.plan_id,),
             ).fetchone()
-            if plan is None:
+            if plan_row is None:
                 raise IntegrityViolationError(
                     f"Cannot record approval {record.approval_id!r}: "
                     f"referenced plan {record.plan_id!r} does not exist."
                 )
+            try:
+                plan = PlanRepository._from_row(plan_row)
+            except DataValidationError as exc:
+                raise IntegrityViolationError(
+                    f"Referenced plan {record.plan_id!r} failed integrity verification: {exc}"
+                ) from exc
+
+            max_row = tx.execute(
+                """
+                SELECT MAX(version) AS max_version
+                FROM plans
+                WHERE investigation_id = ?;
+                """,
+                (plan.investigation_id,),
+            ).fetchone()
+            if max_row is not None and max_row["max_version"] is not None:
+                if plan.version < int(max_row["max_version"]):
+                    raise IntegrityViolationError(
+                        f"Cannot approve superseded plan {plan.plan_id!r} "
+                        f"(version {plan.version} < latest {int(max_row['max_version'])})."
+                    )
+
             if (
-                plan["plan_sha256"] != record.plan_sha256
-                or plan["evidence_snapshot_sha256"] != record.evidence_snapshot_sha256
+                not hmac.compare_digest(plan.plan_sha256, record.plan_sha256)
+                or not hmac.compare_digest(
+                    plan.evidence_snapshot_sha256, record.evidence_snapshot_sha256
+                )
             ):
                 raise IntegrityViolationError(
                     f"Approval {record.approval_id!r} hashes do not match plan {record.plan_id!r}."
                 )
+
+            tx.execute(
+                """
+                UPDATE approvals
+                SET invalidated_at = ?
+                WHERE plan_id = ? AND invalidated_at IS NULL;
+                """,
+                (record.decided_at, record.plan_id),
+            )
 
             self._execute_write(
                 """
@@ -885,20 +965,183 @@ class ApprovalRepository(BaseRepository):
         *,
         conn: sqlite3.Connection | None = None,
     ) -> ApprovalRecord | None:
-        """Fetch the latest non-invalidated approval for a plan, if present."""
+        """Fetch the latest non-invalidated approval record for a plan, if present.
+
+        WARNING: A non-None return value is NOT authorization to execute actions.
+        Its decision may be REJECT or REQUEST_MORE_EVIDENCE, and plan/evidence
+        freshness must still be verified via `verify_execution_approval`.
+        """
         return self._fetch_one(
             """
             SELECT approval_id, plan_id, plan_sha256, evidence_snapshot_sha256,
                    approver_id, decision, reason, decided_at, invalidated_at
             FROM approvals
             WHERE plan_id = ? AND invalidated_at IS NULL
-            ORDER BY decided_at DESC, approval_id DESC
+            ORDER BY decided_at DESC, rowid DESC
             LIMIT 1;
             """,
             (plan_id,),
             self._from_row,
             conn=conn,
         )
+
+    def verify_execution_approval(
+        self,
+        plan_id: str,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> ApprovalRecord:
+        """Verify that `plan_id` has a valid, unrevoked, latest-version APPROVE decision.
+
+        Enforces all human-approval gate invariants inside an atomic read/write
+        transaction so concurrent plan or evidence mutations cannot slip between
+        verification and containment task creation.
+        """
+        with self._db.transaction(conn) as tx:
+            plan_row = tx.execute(
+                """
+                SELECT plan_id, investigation_id, version, plan_json,
+                       evidence_snapshot_sha256, plan_sha256, verification_status, created_at
+                FROM plans
+                WHERE plan_id = ?;
+                """,
+                (plan_id,),
+            ).fetchone()
+            if plan_row is None:
+                raise IntegrityViolationError(
+                    f"Cannot create containment task: plan {plan_id!r} does not exist."
+                )
+
+            try:
+                plan = PlanRepository._from_row(plan_row)
+            except DataValidationError as exc:
+                raise IntegrityViolationError(
+                    f"Cannot create containment task: plan {plan_id!r} failed integrity check: "
+                    f"{exc}"
+                ) from exc
+
+            computed_plan_sha = sha256_text(plan.plan_json)
+            if not hmac.compare_digest(plan.plan_sha256, computed_plan_sha):
+                raise IntegrityViolationError(
+                    f"Cannot create containment task: plan {plan_id!r} hash mismatch."
+                )
+
+            max_ver_row = tx.execute(
+                """
+                SELECT MAX(version) AS max_version
+                FROM plans
+                WHERE investigation_id = ?;
+                """,
+                (plan.investigation_id,),
+            ).fetchone()
+            if max_ver_row is not None and max_ver_row["max_version"] is not None:
+                max_version = int(max_ver_row["max_version"])
+                if plan.version < max_version:
+                    raise IntegrityViolationError(
+                        f"Cannot create containment task: plan {plan_id!r} (version "
+                        f"{plan.version}) is superseded by plan version {max_version}."
+                    )
+
+            approval = self.get_active_for_plan(plan.plan_id, conn=tx)
+            if approval is None:
+                invalidated_row = tx.execute(
+                    """
+                    SELECT approval_id
+                    FROM approvals
+                    WHERE plan_id = ? AND invalidated_at IS NOT NULL
+                    ORDER BY decided_at DESC, rowid DESC
+                    LIMIT 1;
+                    """,
+                    (plan.plan_id,),
+                ).fetchone()
+                if invalidated_row is not None:
+                    raise IntegrityViolationError(
+                        f"Cannot create containment task: approval for plan {plan_id!r} "
+                        f"({invalidated_row['approval_id']!r}) has been invalidated."
+                    )
+                raise IntegrityViolationError(
+                    f"Cannot create containment task: no active approval exists for "
+                    f"plan {plan_id!r}."
+                )
+
+            if approval.decision != ApprovalDecision.APPROVE:
+                raise IntegrityViolationError(
+                    f"Cannot create containment task: approval {approval.approval_id!r} for "
+                    f"plan {plan_id!r} has decision {approval.decision.value!r}; explicit "
+                    "'APPROVE' is required."
+                )
+
+            if approval.invalidated_at is not None:
+                raise IntegrityViolationError(
+                    f"Cannot create containment task: approval {approval.approval_id!r} "
+                    "is invalidated."
+                )
+
+            if not hmac.compare_digest(approval.plan_id, plan.plan_id):
+                raise IntegrityViolationError(
+                    f"Approval {approval.approval_id!r} is bound to another plan."
+                )
+
+            if not hmac.compare_digest(approval.plan_sha256, plan.plan_sha256):
+                raise IntegrityViolationError(
+                    f"Cannot create containment task: approval {approval.approval_id!r} "
+                    f"plan_sha256 does not match plan {plan_id!r}."
+                )
+
+            if not hmac.compare_digest(
+                approval.evidence_snapshot_sha256, plan.evidence_snapshot_sha256
+            ):
+                raise IntegrityViolationError(
+                    f"Cannot create containment task: approval {approval.approval_id!r} "
+                    f"evidence_snapshot_sha256 does not match plan {plan_id!r}."
+                )
+
+            inv_row = tx.execute(
+                """
+                SELECT case_id
+                FROM investigations
+                WHERE investigation_id = ?;
+                """,
+                (plan.investigation_id,),
+            ).fetchone()
+            if inv_row is None:
+                raise IntegrityViolationError(
+                    f"Investigation {plan.investigation_id!r} for plan {plan_id!r} not found."
+                )
+
+            case_id = str(inv_row["case_id"])
+            newer_evidence = tx.execute(
+                """
+                SELECT evidence_id
+                FROM evidence_records
+                WHERE case_id = ? AND created_at > ?
+                LIMIT 1;
+                """,
+                (case_id, approval.decided_at),
+            ).fetchone()
+            if newer_evidence is not None:
+                raise IntegrityViolationError(
+                    f"Cannot create containment task: evidence {newer_evidence['evidence_id']!r} "
+                    f"was added after approval {approval.approval_id!r}; re-approval is required."
+                )
+
+            newer_doc = tx.execute(
+                """
+                SELECT document_id
+                FROM source_documents
+                WHERE case_id = ? AND imported_at > ?
+                LIMIT 1;
+                """,
+                (case_id, approval.decided_at),
+            ).fetchone()
+            if newer_doc is not None:
+                raise IntegrityViolationError(
+                    f"Cannot create containment task: source document "
+                    f"{newer_doc['document_id']!r} was imported after approval "
+                    f"{approval.approval_id!r}; re-approval is required."
+                )
+
+            return approval
 
     def invalidate(
         self,
@@ -951,30 +1194,33 @@ class ContainmentTaskRepository(BaseRepository):
         *,
         conn: sqlite3.Connection | None = None,
     ) -> ContainmentTaskRecord:
-        """Persist a local containment task record with unique action_key."""
-        self._execute_write(
-            """
-            INSERT INTO containment_tasks (
-                task_id, plan_id, action_key, target_batch_id, target_facility_id,
-                quantity_text, unit, status, created_at, created_by
+        """Persist a local containment task only after verifying active APPROVE authorization."""
+        approvals = ApprovalRepository(self._db)
+        with self._db.transaction(conn) as tx:
+            approvals.verify_execution_approval(record.plan_id, conn=tx)
+            self._execute_write(
+                """
+                INSERT INTO containment_tasks (
+                    task_id, plan_id, action_key, target_batch_id, target_facility_id,
+                    quantity_text, unit, status, created_at, created_by
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    record.task_id,
+                    record.plan_id,
+                    record.action_key,
+                    record.target_batch_id,
+                    record.target_facility_id,
+                    record.quantity_text,
+                    record.unit,
+                    record.status.value,
+                    record.created_at,
+                    record.created_by,
+                ),
+                context=f"create containment_task {record.task_id!r}",
+                conn=tx,
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-            """,
-            (
-                record.task_id,
-                record.plan_id,
-                record.action_key,
-                record.target_batch_id,
-                record.target_facility_id,
-                record.quantity_text,
-                record.unit,
-                record.status.value,
-                record.created_at,
-                record.created_by,
-            ),
-            context=f"create containment_task {record.task_id!r}",
-            conn=conn,
-        )
         return record
 
     def get_by_id(

@@ -32,6 +32,7 @@ from pharmashield.domain.utils import (
     sha256_text,
     utc_now_iso,
     validate_sha256_hex,
+    validate_strict_json_value,
 )
 
 __all__ = [
@@ -60,4 +61,5 @@ __all__ = [
     "to_storage_quantity_pair",
     "utc_now_iso",
     "validate_sha256_hex",
+    "validate_strict_json_value",
 ]

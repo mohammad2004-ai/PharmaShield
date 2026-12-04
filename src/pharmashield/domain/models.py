@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -17,7 +18,9 @@ from pharmashield.domain.utils import (
     canonical_json_dumps,
     normalize_utc_iso8601,
     parse_json_object_or_array,
+    sha256_text,
     validate_sha256_hex,
+    validate_strict_json_value,
 )
 from pharmashield.exceptions import DataValidationError
 
@@ -28,11 +31,29 @@ def _require_non_empty_str(value: object, *, field_name: str) -> str:
     return value.strip()
 
 
-def _normalize_json_text(value: Any, *, field_name: str) -> str:
+def _normalize_json_text(
+    value: Any,
+    *,
+    field_name: str,
+    require_dict_root: bool = False,
+) -> str:
+    if value is None:
+        raise DataValidationError(f"{field_name} must not be None.")
     if isinstance(value, str):
         parsed = parse_json_object_or_array(value, field_name=field_name)
-        return canonical_json_dumps(parsed)
-    return canonical_json_dumps(value)
+    elif isinstance(value, (dict, list)):
+        parsed = value
+    else:
+        raise DataValidationError(
+            f"{field_name} must be a JSON string or dict/list, got {type(value).__name__}."
+        )
+    validate_strict_json_value(
+        parsed,
+        field_name=field_name,
+        allow_root_none=False,
+        require_dict_root=require_dict_root,
+    )
+    return canonical_json_dumps(parsed)
 
 
 class CaseRecord(BaseModel):
@@ -208,7 +229,7 @@ class PlanRecord(BaseModel):
     @field_validator("plan_json", mode="before")
     @classmethod
     def _validate_plan_json(cls, value: Any) -> str:
-        return _normalize_json_text(value, field_name="plan_json")
+        return _normalize_json_text(value, field_name="plan_json", require_dict_root=True)
 
     @field_validator("evidence_snapshot_sha256", "plan_sha256")
     @classmethod
@@ -219,6 +240,17 @@ class PlanRecord(BaseModel):
     @classmethod
     def _validate_utc(cls, value: object) -> str:
         return normalize_utc_iso8601(value)  # type: ignore[arg-type]
+
+    @model_validator(mode="after")
+    def _verify_plan_sha256_matches_content(self) -> PlanRecord:
+        """Ensure plan_sha256 matches the SHA-256 of canonicalized plan_json."""
+        expected_sha256 = sha256_text(self.plan_json)
+        if not hmac.compare_digest(self.plan_sha256, expected_sha256):
+            raise DataValidationError(
+                "plan_sha256 does not match canonical SHA-256 of plan_json "
+                f"(expected {expected_sha256}, got {self.plan_sha256})."
+            )
+        return self
 
 
 class ApprovalRecord(BaseModel):

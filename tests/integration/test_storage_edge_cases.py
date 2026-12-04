@@ -187,7 +187,7 @@ def test_repository_update_and_query_methods_coverage(tmp_path: Path) -> None:
 
     appr = ctx.approvals.create(
         ApprovalRecord(
-            approval_id="a-1",
+            approval_id="appr-edge-1",
             plan_id=plan.plan_id,
             plan_sha256=plan.plan_sha256,
             evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
@@ -197,9 +197,6 @@ def test_repository_update_and_query_methods_coverage(tmp_path: Path) -> None:
         )
     )
     assert ctx.approvals.list_by_plan(plan.plan_id) == [appr]
-    invalidated = ctx.approvals.invalidate(appr.approval_id)
-    assert invalidated.invalidated_at is not None
-    assert ctx.approvals.get_active_for_plan(plan.plan_id) is None
 
     task = ctx.containment_tasks.create(
         ContainmentTaskRecord(
@@ -218,4 +215,8 @@ def test_repository_update_and_query_methods_coverage(tmp_path: Path) -> None:
     created_task = ctx.containment_tasks.update_status(task.task_id, TaskStatus.CREATED)
     assert created_task.status == TaskStatus.CREATED
     assert ctx.containment_tasks.list_by_plan(plan.plan_id) == [created_task]
+
+    invalidated = ctx.approvals.invalidate(appr.approval_id)
+    assert invalidated.invalidated_at is not None
+    assert ctx.approvals.get_active_for_plan(plan.plan_id) is None
     assert isinstance(ctx, StorageContext) and isinstance(ctx.db, DatabaseManager)

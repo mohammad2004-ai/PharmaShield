@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import UTC, datetime
 from typing import Any
 
@@ -43,8 +44,69 @@ def normalize_utc_iso8601(value: str | datetime) -> str:
     return dt_utc.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+def _reject_non_standard_json_constant(constant: str) -> Any:
+    raise DataValidationError(
+        f"Non-standard JSON constant {constant!r} is forbidden in canonical JSON."
+    )
+
+
+def validate_strict_json_value(
+    value: Any,
+    *,
+    field_name: str,
+    allow_root_none: bool = False,
+    require_dict_root: bool = False,
+) -> Any:
+    """Validate JSON values strictly without silent type coercion or data loss.
+
+    Rejects root None/null, non-string dict keys, NaN/Infinity floats, and
+    non-JSON Python types such as tuple, set, bytes, or custom objects.
+    """
+    if value is None and not allow_root_none:
+        raise DataValidationError(f"{field_name} must not be None or JSON null.")
+    if require_dict_root and not isinstance(value, dict):
+        raise DataValidationError(
+            f"{field_name} must be a JSON object (dict), got {type(value).__name__}."
+        )
+    _validate_json_node(value, field_name=field_name)
+    return value
+
+
+def _validate_json_node(node: Any, *, field_name: str) -> None:
+    if node is None or isinstance(node, (str, bool, int)):
+        return
+    if isinstance(node, float):
+        if not math.isfinite(node):
+            raise DataValidationError(f"{field_name} contains non-finite float value {node!r}.")
+        return
+    if isinstance(node, list):
+        for item in node:
+            _validate_json_node(item, field_name=field_name)
+        return
+    if isinstance(node, dict):
+        for key, val in node.items():
+            if not isinstance(key, str):
+                raise DataValidationError(
+                    f"{field_name} dictionary keys must be str, got {type(key).__name__}."
+                )
+            _validate_json_node(val, field_name=field_name)
+        return
+    raise DataValidationError(
+        f"Unsupported type {type(node).__name__} in {field_name}; "
+        "only strict JSON types (dict, list, str, int, finite float, bool, None) are allowed."
+    )
+
+
 def canonical_json_dumps(payload: Any) -> str:
-    """Serialize data deterministically with sorted keys and stable separators."""
+    """Serialize data deterministically with sorted keys and stable separators.
+
+    Canonicalization contract (aligned with docs/SECURITY_AND_APPROVAL.md):
+    - UTF-8 JSON with `sort_keys=True`
+    - Compact stable separators `(",", ":")`
+    - `ensure_ascii=False` and `allow_nan=False`
+    - Strict type checking (no tuple->list or non-str key coercion)
+    """
+    _validate_json_node(payload, field_name="payload")
     try:
         return json.dumps(
             payload,
@@ -58,11 +120,13 @@ def canonical_json_dumps(payload: Any) -> str:
 
 
 def parse_json_object_or_array(raw_json: str, *, field_name: str) -> Any:
-    """Validate that a string contains valid JSON (no NaN/Infinity)."""
+    """Parse a non-empty JSON string, rejecting NaN/Infinity constants."""
     if not isinstance(raw_json, str) or not raw_json.strip():
         raise DataValidationError(f"{field_name} must be a non-empty JSON string.")
     try:
-        return json.loads(raw_json)
+        return json.loads(raw_json, parse_constant=_reject_non_standard_json_constant)
+    except DataValidationError:
+        raise
     except json.JSONDecodeError as exc:
         raise DataValidationError(f"{field_name} is not valid JSON: {exc}") from exc
 
@@ -74,6 +138,11 @@ def sha256_text(text: str) -> str:
 
 def sha256_canonical_json(payload: Any) -> str:
     """Compute SHA-256 digest of a canonicalized JSON payload."""
+    if isinstance(payload, str):
+        parsed = parse_json_object_or_array(payload, field_name="payload")
+        validate_strict_json_value(parsed, field_name="payload")
+        return sha256_text(canonical_json_dumps(parsed))
+    validate_strict_json_value(payload, field_name="payload")
     return sha256_text(canonical_json_dumps(payload))
 
 

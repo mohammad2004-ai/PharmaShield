@@ -337,7 +337,7 @@ def test_foreign_keys_block_nonexistent_references_and_cross_case_links(tmp_path
                 version=1,
                 plan_json={},
                 evidence_snapshot_sha256="a" * 64,
-                plan_sha256="b" * 64,
+                plan_sha256=sha256_canonical_json({}),
                 verification_status="PASSED",
                 created_at=now,
             )
@@ -458,11 +458,24 @@ def test_unique_constraints_and_approval_hash_binding(tmp_path: Path) -> None:
                 version=1,
                 plan_json={},
                 evidence_snapshot_sha256="a" * 64,
-                plan_sha256="b" * 64,
+                plan_sha256=sha256_canonical_json({}),
                 verification_status="PASSED",
                 created_at=now,
             )
         )
+
+    # Record valid human approval before creating containment task to test action_key uniqueness
+    ctx.approvals.create(
+        ApprovalRecord(
+            approval_id="appr-unique-test",
+            plan_id=plan.plan_id,
+            plan_sha256=plan.plan_sha256,
+            evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
+            approver_id="approver-demo",
+            decision=ApprovalDecision.APPROVE,
+            decided_at=now,
+        )
+    )
 
     # Duplicate action_key on containment_tasks prevents duplicate execution
     ctx.containment_tasks.create(
