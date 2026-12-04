@@ -31,13 +31,12 @@ from pharmashield.services import (
     ApprovalSubmissionContext,
     AuthorizationCheckResult,
     FailClosedExecutionApproverVerifier,
-    approval_gateway,
 )
 from pharmashield.storage import StorageContext, initialize_database
 from pharmashield.storage import _approval_grant as approval_grant_module
 from pharmashield.storage._approval_grant import (
     ApprovalAuthorizationGrant,
-    claim_gateway_grant_issuer,
+    execute_verified_gateway_approval,
 )
 
 
@@ -337,16 +336,34 @@ def test_9_and_10_no_direct_grant_issuer_and_forged_grants_fail(tmp_path: Path) 
     now = utc_now_iso()
     _, _, plan, _, _ = _seed_passed_plan_for_grant_tests(ctx, ts=now)
 
-    # 9. Standalone grant issuing helpers must not exist; claim capability is exhausted
+    # 9. Standalone grant issuing or claiming helpers must not exist anywhere
     for forbidden_name in (
         "issue_gateway_approval_grant",
+        "claim_gateway_grant_issuer",
         "mint_verified_grant",
         "create_grant",
     ):
         assert not hasattr(approval_grant_module, forbidden_name)
-    assert not hasattr(approval_gateway, "claim_gateway_grant_issuer")
-    with pytest.raises(ApprovalAuthorizationError, match="already been claimed"):
-        claim_gateway_grant_issuer()
+
+    with pytest.raises(ApprovalAuthorizationError, match="restricted to verified ApprovalGateway"):
+        execute_verified_gateway_approval(
+            gateway=object(),  # type: ignore[arg-type]
+            storage=ctx,
+            request=ApprovalRequest(
+                approval_id="appr-spoof-gw",
+                plan_id=plan.plan_id,
+                plan_sha256=plan.plan_sha256,
+                evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
+                approver_id="pharmacist-alice",
+                decision=ApprovalDecision.APPROVE,
+            ),
+            context=ApprovalSubmissionContext(
+                actor_id="pharmacist-alice",
+                actor_source=ActorSource.HUMAN_SESSION,
+                session_id="sess-alice",
+            ),
+            decided_utc=now,
+        )
 
     rec = ApprovalRecord(
         approval_id="appr-direct",

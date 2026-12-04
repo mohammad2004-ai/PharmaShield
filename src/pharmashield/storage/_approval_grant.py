@@ -1,15 +1,19 @@
-"""Closure-sealed capability broker for single-use ApprovalGateway grants.
+"""Closure-sealed capability vault enforcing trusted ApprovalGateway execution.
 
 Security boundary notes (single Python process):
-- No standalone `issue_*` function or static HMAC key / sentinel exists at module scope.
-- Ephemeral HMAC keys and constructor seals (`secrets.token_bytes(32)`) live inside a
-  runtime closure, and the issuer capability may be claimed exactly once (intended solely
-  for `ApprovalGateway` upon module initialization).
-- Within the same OS process, Python cannot provide hardware/OS memory isolation against
-  determined code inspecting closure cells (`__closure__`), monkeypatching objects, or
-  writing SQLite directly. This mechanism enforces the application architecture boundary
-  against accidental bypasses, unauthenticated callers, forged tokens, mutated grants,
-  and replay attacks.
+- Zero standalone `issue_*` or `claim_*` functions exist anywhere in storage.
+- Importing `pharmashield.storage._approval_grant` before or after `ApprovalGateway`
+  has no side effects, mutates no global claim slot, and cannot disable `ApprovalGateway`.
+- No caller can obtain a grant by passing `authorized=True`; grants are created strictly
+  inside a single-use, transaction-scoped closure only after validating an actual
+  `ApprovalGateway` instance, `HUMAN_SESSION` origin, matching `actor_id` and `session_id`,
+  `gateway._authorizer.verify_approver(...) -> authorized=True`, and `PASSED` plan status
+  for `APPROVE` decisions.
+- Within one OS process, Python cannot provide OS/memory isolation against code holding
+  full interpreter privileges (inspecting `__closure__`, monkeypatching classes/methods,
+  passing a permissive custom authorizer at composition time, or executing raw SQL on
+  `sqlite3.Connection`). Hard isolation in production deployments requires running the
+  approval/storage boundary in a separate OS process/account with restricted DB access.
 """
 
 from __future__ import annotations
@@ -17,12 +21,23 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import sqlite3
 import threading
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
-from pharmashield.domain.models import ApprovalRecord
+from pharmashield.domain.enums import ApprovalDecision
+from pharmashield.domain.models import (
+    PLAN_VERIFICATION_PASSED_STATUS,
+    ApprovalRecord,
+    ApprovalRequest,
+)
 from pharmashield.domain.utils import utc_now_iso
-from pharmashield.exceptions import ApprovalAuthorizationError
+from pharmashield.exceptions import ApprovalAuthorizationError, IntegrityViolationError
+
+if TYPE_CHECKING:
+    from pharmashield.services.approval_gateway import ApprovalGateway, ApprovalSubmissionContext
+    from pharmashield.storage.repositories import StorageContext
 
 
 class ApprovalAuthorizationGrant:
@@ -55,7 +70,7 @@ class ApprovalAuthorizationGrant:
         if not isinstance(_seal, bytes) or not _verify_constructor_seal(_seal):
             raise ApprovalAuthorizationError(
                 "ApprovalAuthorizationGrant cannot be instantiated directly outside the "
-                "trusted ApprovalGateway capability channel."
+                "trusted ApprovalGateway execution path."
             )
         object.__setattr__(self, "_grant_id", grant_id)
         object.__setattr__(self, "_nonce", nonce)
@@ -111,8 +126,7 @@ class ApprovalAuthorizationGrant:
 def _build_grant_vault() -> tuple[
     Callable[[bytes], bool],
     Callable[[object, ApprovalRecord], str],
-    Callable[[object], None],
-    Callable[[], Callable[..., ApprovalAuthorizationGrant]],
+    Callable[..., ApprovalRecord],
 ]:
     runtime_hmac_key: bytes = secrets.token_bytes(32)
     constructor_seal: bytes = secrets.token_bytes(32)
@@ -148,61 +162,6 @@ def _build_grant_vault() -> tuple[
             )
         ).encode("utf-8")
         return hmac.new(runtime_hmac_key, payload, hashlib.sha256).hexdigest()
-
-    def mint_verified_grant(
-        *,
-        record: ApprovalRecord,
-        actor_source_value: str,
-        actor_id: str | None,
-        session_id: str | None,
-        authorized: bool,
-    ) -> ApprovalAuthorizationGrant:
-        if actor_source_value != "HUMAN_SESSION":
-            raise ApprovalAuthorizationError(
-                "Grant issuance blocked: actor_source must be HUMAN_SESSION."
-            )
-        if not actor_id or not actor_id.strip():
-            raise ApprovalAuthorizationError(
-                "Grant issuance blocked: authenticated actor_id is required."
-            )
-        if not session_id or not session_id.strip():
-            raise ApprovalAuthorizationError(
-                "Grant issuance blocked: authenticated session_id is required."
-            )
-        if not hmac.compare_digest(actor_id.strip(), record.approver_id):
-            raise ApprovalAuthorizationError(
-                "Grant issuance blocked: actor_id does not match approver_id."
-            )
-        if authorized is not True:
-            raise ApprovalAuthorizationError(
-                "Grant issuance blocked: approver authorization did not pass."
-            )
-
-        grant_id = f"grant-{secrets.token_hex(12)}"
-        nonce = secrets.token_hex(16)
-        issued_at = utc_now_iso()
-        signature = sign_fields(
-            grant_id=grant_id,
-            nonce=nonce,
-            issued_at=issued_at,
-            approval_id=record.approval_id,
-            plan_id=record.plan_id,
-            plan_sha256=record.plan_sha256,
-            evidence_snapshot_sha256=record.evidence_snapshot_sha256,
-            approver_id=record.approver_id,
-            decision=record.decision.value,
-        )
-        with lock:
-            pending[nonce] = (signature, issued_at)
-
-        return ApprovalAuthorizationGrant(
-            grant_id=grant_id,
-            nonce=nonce,
-            signature=signature,
-            issued_at=issued_at,
-            record=record,
-            _seal=constructor_seal,
-        )
 
     def consume_grant(grant: object, record: ApprovalRecord) -> str:
         if not isinstance(grant, ApprovalAuthorizationGrant):
@@ -258,28 +217,137 @@ def _build_grant_vault() -> tuple[
             )
         return registered_issued_at
 
-    def revoke_grant(grant: object) -> None:
-        if isinstance(grant, ApprovalAuthorizationGrant):
-            with lock:
-                pending.pop(grant._nonce, None)
+    def execute_verified_gateway_approval(
+        *,
+        gateway: ApprovalGateway,
+        storage: StorageContext,
+        request: ApprovalRequest,
+        context: ApprovalSubmissionContext | None,
+        decided_utc: str,
+        conn: sqlite3.Connection | None = None,
+    ) -> ApprovalRecord:
+        from pharmashield.services.approval_gateway import (
+            ActorSource,
+            ApprovalGateway,
+            ApprovalSubmissionContext,
+            AuthorizationCheckResult,
+        )
 
-    unclaimed_issuer: list[Callable[..., ApprovalAuthorizationGrant]] = [mint_verified_grant]
+        if not isinstance(gateway, ApprovalGateway):
+            raise ApprovalAuthorizationError(
+                "Approval persistence is restricted to verified ApprovalGateway instances."
+            )
+        if not isinstance(request, ApprovalRequest):
+            raise ApprovalAuthorizationError(
+                "Approval submission requires a validated ApprovalRequest instance."
+            )
+        if context is None or not isinstance(context, ApprovalSubmissionContext):
+            raise ApprovalAuthorizationError(
+                "Missing trusted ApprovalSubmissionContext; fail-closed rejection."
+            )
+        if context.actor_source != ActorSource.HUMAN_SESSION:
+            raise ApprovalAuthorizationError(
+                f"Untrusted actor_source {context.actor_source.value!r} cannot submit "
+                "approvals; only an authenticated HUMAN_SESSION is permitted."
+            )
+        if not context.actor_id or not context.actor_id.strip():
+            raise ApprovalAuthorizationError(
+                "Authenticated context.actor_id is missing; cannot authorize approval."
+            )
+        if not context.session_id or not context.session_id.strip():
+            raise ApprovalAuthorizationError(
+                "Authenticated context.session_id is missing; cannot authorize approval."
+            )
+        if not hmac.compare_digest(context.actor_id.strip(), request.approver_id):
+            raise ApprovalAuthorizationError(
+                f"Authenticated session actor {context.actor_id!r} does not match "
+                f"requested approver_id {request.approver_id!r}."
+            )
 
-    def claim_issuer_once() -> Callable[..., ApprovalAuthorizationGrant]:
-        with lock:
-            if not unclaimed_issuer:
-                raise ApprovalAuthorizationError(
-                    "ApprovalGateway grant issuer capability has already been claimed "
-                    "and cannot be acquired by other modules."
+        auth_result = gateway._authorizer.verify_approver(request=request, context=context)
+        if (
+            not isinstance(auth_result, AuthorizationCheckResult)
+            or auth_result.authorized is not True
+        ):
+            reason = (
+                auth_result.reason
+                if isinstance(auth_result, AuthorizationCheckResult)
+                else "Invalid authorizer response."
+            )
+            raise ApprovalAuthorizationError(
+                f"Approver {request.approver_id!r} is not authorized: {reason}"
+            )
+
+        record = ApprovalRecord(
+            approval_id=request.approval_id,
+            plan_id=request.plan_id,
+            plan_sha256=request.plan_sha256,
+            evidence_snapshot_sha256=request.evidence_snapshot_sha256,
+            approver_id=request.approver_id,
+            decision=request.decision,
+            reason=request.reason,
+            decided_at=decided_utc,
+            invalidated_at=None,
+        )
+
+        with storage.db.transaction(conn) as tx:
+            plan = storage.plans.get_by_id(request.plan_id, conn=tx)
+            if plan is None:
+                raise IntegrityViolationError(
+                    f"Cannot record approval {request.approval_id!r}: "
+                    f"referenced plan {request.plan_id!r} does not exist."
                 )
-            return unclaimed_issuer.pop()
 
-    return verify_seal, consume_grant, revoke_grant, claim_issuer_once
+            if (
+                request.decision == ApprovalDecision.APPROVE
+                and plan.verification_status != PLAN_VERIFICATION_PASSED_STATUS
+            ):
+                raise IntegrityViolationError(
+                    f"Cannot APPROVE plan {plan.plan_id!r}: deterministic "
+                    f"verification_status is {plan.verification_status!r}, "
+                    f"expected {PLAN_VERIFICATION_PASSED_STATUS!r}."
+                )
+
+            grant_id = f"grant-{secrets.token_hex(12)}"
+            nonce = secrets.token_hex(16)
+            issued_at = utc_now_iso()
+            signature = sign_fields(
+                grant_id=grant_id,
+                nonce=nonce,
+                issued_at=issued_at,
+                approval_id=record.approval_id,
+                plan_id=record.plan_id,
+                plan_sha256=record.plan_sha256,
+                evidence_snapshot_sha256=record.evidence_snapshot_sha256,
+                approver_id=record.approver_id,
+                decision=record.decision.value,
+            )
+            with lock:
+                pending[nonce] = (signature, issued_at)
+
+            grant = ApprovalAuthorizationGrant(
+                grant_id=grant_id,
+                nonce=nonce,
+                signature=signature,
+                issued_at=issued_at,
+                record=record,
+                _seal=constructor_seal,
+            )
+            try:
+                return storage.approvals.create(
+                    record,
+                    authorization_grant=grant,
+                    conn=tx,
+                )
+            finally:
+                with lock:
+                    pending.pop(nonce, None)
+
+    return verify_seal, consume_grant, execute_verified_gateway_approval
 
 
 (
     _verify_constructor_seal,
     consume_gateway_approval_grant,
-    revoke_gateway_approval_grant,
-    claim_gateway_grant_issuer,
+    execute_verified_gateway_approval,
 ) = _build_grant_vault()

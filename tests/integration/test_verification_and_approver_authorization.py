@@ -38,11 +38,7 @@ from pharmashield.storage import (
     _approval_grant,
     initialize_database,
 )
-from pharmashield.storage._approval_grant import (
-    ApprovalAuthorizationGrant,
-    claim_gateway_grant_issuer,
-    revoke_gateway_approval_grant,
-)
+from pharmashield.storage._approval_grant import ApprovalAuthorizationGrant
 
 
 class _StrictSessionAuthorizer:
@@ -630,10 +626,9 @@ def test_direct_repository_bypass_and_forged_or_replayed_grants_are_rejected(
         with pytest.raises(ApprovalAuthorizationError, match="ApprovalGateway"):
             ctx.approvals.create(rec, authorization_grant=forged)
 
-    # Standalone issue_gateway_approval_grant must not exist, and issuer claim is exhausted
+    # Standalone issue/claim helpers must not exist on _approval_grant
     assert not hasattr(_approval_grant, "issue_gateway_approval_grant")
-    with pytest.raises(ApprovalAuthorizationError, match="already been claimed"):
-        claim_gateway_grant_issuer()
+    assert not hasattr(_approval_grant, "claim_gateway_grant_issuer")
 
     # Direct instantiation of ApprovalAuthorizationGrant outside vault fails
     with pytest.raises(ApprovalAuthorizationError, match="cannot be instantiated"):
@@ -681,8 +676,7 @@ def test_direct_repository_bypass_and_forged_or_replayed_grants_are_rejected(
         )
     ctx.approvals.create = orig_create  # type: ignore[method-assign]
     assert captured_grant is not None
-    # Note: submit_decision's finally revoked the aborted grant -> trying it raises forged/consumed
-    revoke_gateway_approval_grant(captured_grant)
+    # Note: submit_decision's finally already cleaned up the aborted grant nonce
     with pytest.raises(ApprovalAuthorizationError, match="already been consumed"):
         ctx.approvals.create(rec, authorization_grant=captured_grant)
     assert ctx.approvals.list_by_plan(plan.plan_id) == []
