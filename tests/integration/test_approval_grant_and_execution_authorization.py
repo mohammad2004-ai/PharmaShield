@@ -81,7 +81,7 @@ def _seed_approved_passed_plan(
             updated_at=ts,
         )
     )
-    ev = ctx.evidence_records.create(
+    ctx.evidence_records.create(
         EvidenceRecord(
             evidence_id=f"ev-v4-{suffix}",
             case_id=case.case_id,
@@ -109,14 +109,27 @@ def _seed_approved_passed_plan(
             updated_at=ts,
         )
     )
-    payload = {"action": "HOLD_TASK", "batch": f"LOT-{suffix}"}
+    payload = {
+        "actions": [
+            {
+                "action_key": f"hold:plan-v4-{suffix}:1",
+                "action_type": "HOLD_TASK",
+                "target_batch_id": "LOT-1",
+                "target_facility_id": "FAC-1",
+                "quantity_text": "25",
+                "unit": "boxes",
+            }
+        ]
+    }
     plan = ctx.plans.create(
         PlanRecord(
             plan_id=f"plan-v4-{suffix}",
             investigation_id=inv.investigation_id,
             version=1,
             plan_json=payload,
-            evidence_snapshot_sha256=sha256_canonical_json([ev.evidence_id]),
+            evidence_snapshot_sha256=ctx.source_documents.compute_case_evidence_snapshot_sha256(
+                case.case_id
+            ),
             plan_sha256=sha256_canonical_json(payload),
             verification_status="PASSED",
             created_at=ts,
@@ -145,11 +158,17 @@ def _seed_approved_passed_plan(
     return case, inv, plan, appr, registry
 
 
-def _make_task(plan_id: str, *, ts: str, suffix: str = "1") -> ContainmentTaskRecord:
+def _make_task(
+    plan_id: str,
+    *,
+    ts: str,
+    suffix: str = "1",
+    action_suffix: str = "1",
+) -> ContainmentTaskRecord:
     return ContainmentTaskRecord(
         task_id=f"task-v4-{suffix}",
         plan_id=plan_id,
-        action_key=f"hold:{plan_id}:{suffix}",
+        action_key=f"hold:{plan_id}:{action_suffix}",
         target_batch_id="LOT-1",
         target_facility_id="FAC-1",
         quantity_text="25",
@@ -283,7 +302,7 @@ def _seed_passed_plan_for_grant_tests(
             updated_at=ts,
         )
     )
-    ev = ctx.evidence_records.create(
+    ctx.evidence_records.create(
         EvidenceRecord(
             evidence_id=f"ev-{suffix}",
             case_id=case.case_id,
@@ -307,14 +326,27 @@ def _seed_passed_plan_for_grant_tests(
             updated_at=ts,
         )
     )
-    payload = {"action": "HOLD_TASK", "batch": "LOT-G1"}
+    payload = {
+        "actions": [
+            {
+                "action_key": f"hold:plan-{suffix}:1",
+                "action_type": "HOLD_TASK",
+                "target_batch_id": "LOT-1",
+                "target_facility_id": "FAC-1",
+                "quantity_text": "25",
+                "unit": "boxes",
+            }
+        ]
+    }
     plan = ctx.plans.create(
         PlanRecord(
             plan_id=f"plan-{suffix}",
             investigation_id=inv.investigation_id,
             version=1,
             plan_json=payload,
-            evidence_snapshot_sha256=sha256_canonical_json([ev.evidence_id]),
+            evidence_snapshot_sha256=ctx.source_documents.compute_case_evidence_snapshot_sha256(
+                case.case_id
+            ),
             plan_sha256=sha256_canonical_json(payload),
             verification_status="PASSED",
             created_at=ts,
@@ -571,7 +603,10 @@ def test_15_grant_rejected_if_plan_or_evidence_changed_before_commit(tmp_path: P
         return orig_create(record, authorization_grant=authorization_grant, conn=conn)  # type: ignore[arg-type]
 
     ctx.approvals.create = _inject_late_evidence  # type: ignore[method-assign]
-    with pytest.raises(IntegrityViolationError, match="changed after approval grant issuance"):
+    with pytest.raises(
+        IntegrityViolationError,
+        match="snapshot|changed after approval grant issuance",
+    ):
         gateway.submit_decision(
             ApprovalRequest(
                 approval_id="appr-stale-ev",
@@ -592,7 +627,19 @@ def test_15_grant_rejected_if_plan_or_evidence_changed_before_commit(tmp_path: P
         authorization_grant: object | None = None,
         conn: object | None = None,
     ) -> ApprovalRecord:
-        v2_payload = {"action": "HOLD_TASK", "batch": "LOT-G1", "v": 2}
+        v2_payload = {
+            "actions": [
+                {
+                    "action_key": "hold:plan-v2:1",
+                    "action_type": "HOLD_TASK",
+                    "target_batch_id": "LOT-1",
+                    "target_facility_id": "FAC-1",
+                    "quantity_text": "25",
+                    "unit": "boxes",
+                }
+            ],
+            "v": 2,
+        }
         ctx.plans.create(
             PlanRecord(
                 plan_id="plan-v2",

@@ -98,7 +98,7 @@ def _setup_base_investigation(
             updated_at=ts,
         )
     )
-    ev = ctx.evidence_records.create(
+    ctx.evidence_records.create(
         EvidenceRecord(
             evidence_id=f"ev-{case_id}-1",
             case_id=case.case_id,
@@ -122,8 +122,31 @@ def _setup_base_investigation(
             updated_at=ts,
         )
     )
-    ev_sha = sha256_canonical_json([ev.evidence_id])
+    ev_sha = ctx.source_documents.compute_case_evidence_snapshot_sha256(case.case_id)
     return case, inv, ev_sha
+
+
+def _plan_payload(
+    plan_id: str,
+    *,
+    suffix: str = "1",
+    extra_tag: str | None = None,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "actions": [
+            {
+                "action_key": f"hold:{plan_id}:{suffix}",
+                "action_type": "HOLD_TASK",
+                "target_batch_id": "LOT-SEC-01",
+                "target_facility_id": "FAC-SYNTH-01",
+                "quantity_text": "20",
+                "unit": "boxes",
+            }
+        ]
+    }
+    if extra_tag is not None:
+        payload["tag"] = extra_tag
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -364,7 +387,7 @@ def test_containment_task_blocked_when_approval_invalidated_or_superseded_by_rej
     t1 = "2026-12-04T12:00:00Z"
     t2 = "2026-12-04T12:01:00Z"
     _, inv, ev_sha = _setup_base_investigation(ctx, ts=t1)
-    payload = {"action": "hold"}
+    payload = _plan_payload("plan-inv", suffix="after-inv")
     plan = ctx.plans.create(
         PlanRecord(
             plan_id="plan-inv",
@@ -421,7 +444,7 @@ def test_containment_task_blocked_when_approval_belongs_to_another_plan(tmp_path
     _, inv1, ev_sha1 = _setup_base_investigation(ctx, ts=now, case_id="c1", inv_id="inv1")
     _, inv2, ev_sha2 = _setup_base_investigation(ctx, ts=now, case_id="c2", inv_id="inv2")
 
-    payload = {"action": "hold"}
+    payload = _plan_payload("plan-1")
     plan1 = ctx.plans.create(
         PlanRecord(
             plan_id="plan-1",
@@ -466,7 +489,7 @@ def test_containment_task_blocked_when_plan_hash_diverges_from_approval(tmp_path
     ctx = initialize_database(StorageConfig(db_path=tmp_path / "hash_diverge.db"))
     now = utc_now_iso()
     _, inv, ev_sha = _setup_base_investigation(ctx, ts=now)
-    payload = {"action": "hold"}
+    payload = _plan_payload("plan-hash-test")
     plan = ctx.plans.create(
         PlanRecord(
             plan_id="plan-hash-test",
@@ -518,7 +541,7 @@ def test_containment_task_blocked_when_evidence_changes_after_approval(tmp_path:
     t1 = "2026-12-04T12:00:00Z"
     t2 = "2026-12-04T12:05:00Z"
     case, inv, ev_sha = _setup_base_investigation(ctx, ts=t1)
-    payload = {"action": "hold"}
+    payload = _plan_payload("plan-ev-test")
     plan = ctx.plans.create(
         PlanRecord(
             plan_id="plan-ev-test",
@@ -576,15 +599,16 @@ def test_containment_task_blocked_when_evidence_changes_after_approval(tmp_path:
     # Also test adding a new source_document after a fresh approval
     t3 = "2026-12-04T12:10:00Z"
     t4 = "2026-12-04T12:15:00Z"
-    new_ev_sha = sha256_canonical_json(["ev-case-sec-1-1", "ev-late-2"])
+    new_ev_sha = ctx.source_documents.compute_case_evidence_snapshot_sha256(case.case_id)
+    payload_v2 = _plan_payload("plan-ev-v2", suffix="doc")
     plan_v2 = ctx.plans.create(
         PlanRecord(
             plan_id="plan-ev-v2",
             investigation_id=inv.investigation_id,
             version=2,
-            plan_json=payload,
+            plan_json=payload_v2,
             evidence_snapshot_sha256=new_ev_sha,
-            plan_sha256=sha256_canonical_json(payload),
+            plan_sha256=sha256_canonical_json(payload_v2),
             verification_status="PASSED",
             created_at=t3,
         )
@@ -622,7 +646,7 @@ def test_containment_task_blocked_when_reusing_old_approval_after_new_plan_versi
     t1 = "2026-12-04T12:00:00Z"
     t2 = "2026-12-04T12:05:00Z"
     _, inv, ev_sha = _setup_base_investigation(ctx, ts=t1)
-    payload_v1 = {"action": "hold", "qty": "20"}
+    payload_v1 = _plan_payload("plan-v1", suffix="v1")
     plan_v1 = ctx.plans.create(
         PlanRecord(
             plan_id="plan-v1",
@@ -644,7 +668,7 @@ def test_containment_task_blocked_when_reusing_old_approval_after_new_plan_versi
     )
 
     # Create Plan v2 for the same investigation
-    payload_v2 = {"action": "hold", "qty": "30"}
+    payload_v2 = _plan_payload("plan-v2", suffix="v2", extra_tag="v2")
     plan_v2 = ctx.plans.create(
         PlanRecord(
             plan_id="plan-v2",
@@ -694,7 +718,7 @@ def test_containment_task_succeeds_with_valid_matching_human_approval(tmp_path: 
     t3 = (base_dt + timedelta(seconds=20)).isoformat().replace("+00:00", "Z")
 
     _, inv, ev_sha = _setup_base_investigation(ctx, ts=t1)
-    payload = {"action": "hold", "target_batch": "LOT-SEC-01"}
+    payload = _plan_payload("plan-approved", suffix="ok")
     plan = ctx.plans.create(
         PlanRecord(
             plan_id="plan-approved",
@@ -733,7 +757,7 @@ def test_concurrent_invalidation_and_containment_task_creation_preserve_invarian
     ctx = initialize_database(StorageConfig(db_path=db_file, busy_timeout_ms=5000))
     now = utc_now_iso()
     _, inv, ev_sha = _setup_base_investigation(ctx, ts=now)
-    payload = {"action": "hold"}
+    payload = _plan_payload("plan-race", suffix="race")
     plan = ctx.plans.create(
         PlanRecord(
             plan_id="plan-race",

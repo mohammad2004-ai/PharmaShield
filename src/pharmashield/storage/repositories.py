@@ -19,6 +19,8 @@ from pharmashield.domain.models import (
     PlanRecord,
     SourceDocumentRecord,
     ToolInvocationRecord,
+    compute_evidence_snapshot_sha256,
+    verify_containment_task_matches_plan,
 )
 from pharmashield.domain.utils import (
     normalize_utc_iso8601,
@@ -116,6 +118,52 @@ def _invalidate_case_approvals(
         """,
         (invalidated_at, case_id),
     )
+
+
+def _rebuild_case_evidence_snapshot_sha256(tx: sqlite3.Connection, case_id: str) -> str:
+    """Reconstruct and hash the live canonical evidence snapshot from SQLite rows."""
+    case_row = tx.execute(
+        "SELECT case_id FROM cases WHERE case_id = ?;",
+        (case_id,),
+    ).fetchone()
+    if case_row is None:
+        raise IntegrityViolationError(
+            f"Cannot rebuild evidence snapshot: case {case_id!r} does not exist."
+        )
+
+    doc_rows = tx.execute(
+        """
+        SELECT document_id, case_id, source_type, source_uri, filename,
+               sha256, media_type, imported_at, metadata_json
+        FROM source_documents
+        WHERE case_id = ?
+        ORDER BY document_id ASC;
+        """,
+        (case_id,),
+    ).fetchall()
+    ev_rows = tx.execute(
+        """
+        SELECT evidence_id, case_id, document_id, record_type,
+               original_payload_json, normalized_payload_json, provenance_json, created_at
+        FROM evidence_records
+        WHERE case_id = ?
+        ORDER BY evidence_id ASC;
+        """,
+        (case_id,),
+    ).fetchall()
+
+    try:
+        docs = [SourceDocumentRepository._from_row(row) for row in doc_rows]
+        evs = [EvidenceRecordRepository._from_row(row) for row in ev_rows]
+        return compute_evidence_snapshot_sha256(
+            case_id=case_id,
+            source_documents=docs,
+            evidence_records=evs,
+        )
+    except DataValidationError as exc:
+        raise IntegrityViolationError(
+            f"Failed to rebuild authoritative evidence snapshot for case {case_id!r}: {exc}"
+        ) from exc
 
 
 class BaseRepository:
@@ -368,6 +416,18 @@ class SourceDocumentRepository(BaseRepository):
             conn=conn,
         )
 
+    def compute_case_evidence_snapshot_sha256(
+        self,
+        case_id: str,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> str:
+        """Compute canonical SHA-256 of all persisted source documents and evidence for a case."""
+        if conn is not None:
+            return _rebuild_case_evidence_snapshot_sha256(conn, case_id)
+        with self._db.connection() as owned_conn:
+            return _rebuild_case_evidence_snapshot_sha256(owned_conn, case_id)
+
     def get_by_case_and_sha256(
         self,
         case_id: str,
@@ -532,6 +592,18 @@ class EvidenceRecordRepository(BaseRepository):
             self._from_row,
             conn=conn,
         )
+
+    def compute_case_evidence_snapshot_sha256(
+        self,
+        case_id: str,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> str:
+        """Compute canonical SHA-256 of all persisted source documents and evidence for a case."""
+        if conn is not None:
+            return _rebuild_case_evidence_snapshot_sha256(conn, case_id)
+        with self._db.connection() as owned_conn:
+            return _rebuild_case_evidence_snapshot_sha256(owned_conn, case_id)
 
 
 class InvestigationRepository(BaseRepository):
@@ -968,36 +1040,54 @@ class ApprovalRepository(BaseRepository):
                 """,
                 (plan.investigation_id,),
             ).fetchone()
-            if inv_row is not None:
-                case_id = str(inv_row["case_id"])
-                stale_ev = tx.execute(
-                    """
-                    SELECT evidence_id
-                    FROM evidence_records
-                    WHERE case_id = ? AND (created_at > ? OR created_at > ?)
-                    LIMIT 1;
-                    """,
-                    (case_id, record.decided_at, grant_issued_at),
-                ).fetchone()
-                if stale_ev is not None:
+            if inv_row is None:
+                raise IntegrityViolationError(
+                    f"Investigation {plan.investigation_id!r} for plan {record.plan_id!r} "
+                    "not found."
+                )
+
+            case_id = str(inv_row["case_id"])
+            if record.decision == ApprovalDecision.APPROVE:
+                rebuilt_evidence_sha = _rebuild_case_evidence_snapshot_sha256(tx, case_id)
+                if not hmac.compare_digest(
+                    rebuilt_evidence_sha, plan.evidence_snapshot_sha256
+                ) or not hmac.compare_digest(
+                    rebuilt_evidence_sha, record.evidence_snapshot_sha256
+                ):
                     raise IntegrityViolationError(
-                        f"Cannot record approval {record.approval_id!r}: case evidence "
-                        f"{stale_ev['evidence_id']!r} changed after approval grant issuance."
+                        f"Cannot record APPROVE for plan {record.plan_id!r}: live rebuilt "
+                        f"evidence snapshot hash ({rebuilt_evidence_sha}) does not match "
+                        "plan/approval evidence_snapshot_sha256."
                     )
-                stale_doc = tx.execute(
-                    """
-                    SELECT document_id
-                    FROM source_documents
-                    WHERE case_id = ? AND (imported_at > ? OR imported_at > ?)
-                    LIMIT 1;
-                    """,
-                    (case_id, record.decided_at, grant_issued_at),
-                ).fetchone()
-                if stale_doc is not None:
-                    raise IntegrityViolationError(
-                        f"Cannot record approval {record.approval_id!r}: source document "
-                        f"{stale_doc['document_id']!r} changed after approval grant issuance."
-                    )
+
+            stale_ev = tx.execute(
+                """
+                SELECT evidence_id
+                FROM evidence_records
+                WHERE case_id = ? AND (created_at > ? OR created_at > ?)
+                LIMIT 1;
+                """,
+                (case_id, record.decided_at, grant_issued_at),
+            ).fetchone()
+            if stale_ev is not None:
+                raise IntegrityViolationError(
+                    f"Cannot record approval {record.approval_id!r}: case evidence "
+                    f"{stale_ev['evidence_id']!r} changed after approval grant issuance."
+                )
+            stale_doc = tx.execute(
+                """
+                SELECT document_id
+                FROM source_documents
+                WHERE case_id = ? AND (imported_at > ? OR imported_at > ?)
+                LIMIT 1;
+                """,
+                (case_id, record.decided_at, grant_issued_at),
+            ).fetchone()
+            if stale_doc is not None:
+                raise IntegrityViolationError(
+                    f"Cannot record approval {record.approval_id!r}: source document "
+                    f"{stale_doc['document_id']!r} changed after approval grant issuance."
+                )
 
             tx.execute(
                 """
@@ -1102,14 +1192,15 @@ class ApprovalRepository(BaseRepository):
         plan_id: str,
         *,
         verify_approver: LiveApproverVerifier | None = None,
+        task: ContainmentTaskRecord | None = None,
         conn: sqlite3.Connection | None = None,
     ) -> ApprovalRecord:
-        """Verify `plan_id` passed deterministic checks, has active APPROVE, and re-verify actor.
+        """Verify `plan_id` checks, active APPROVE, rebuilt evidence hash, and action match.
 
         Fails closed when `verify_approver` is None or does not return exact `True`.
-        Enforces all human-approval and deterministic-verification invariants inside an
-        atomic read/write transaction so concurrent plan, verification_status, or
-        evidence mutations cannot slip between verification and containment task creation.
+        Rebuilds the canonical evidence snapshot from live DB rows and matches any
+        supplied `ContainmentTaskRecord` against an approved action in `plan_json` inside
+        one atomic SQLite transaction.
         """
         checker = _resolve_live_approver_checker(verify_approver)
         with self._db.transaction(conn) as tx:
@@ -1263,6 +1354,26 @@ class ApprovalRepository(BaseRepository):
                     f"{approval.approval_id!r}; re-approval is required."
                 )
 
+            rebuilt_evidence_sha = _rebuild_case_evidence_snapshot_sha256(tx, case_id)
+            if not hmac.compare_digest(
+                rebuilt_evidence_sha, plan.evidence_snapshot_sha256
+            ) or not hmac.compare_digest(
+                rebuilt_evidence_sha, approval.evidence_snapshot_sha256
+            ):
+                raise IntegrityViolationError(
+                    f"Cannot create containment task: rebuilt case evidence snapshot hash "
+                    f"({rebuilt_evidence_sha}) does not match approved plan/approval snapshot."
+                )
+
+            if task is not None:
+                try:
+                    verify_containment_task_matches_plan(plan, task)
+                except DataValidationError as exc:
+                    raise IntegrityViolationError(
+                        f"Cannot create containment task: task does not match approved plan "
+                        f"{plan.plan_id!r}: {exc}"
+                    ) from exc
+
             _evaluate_live_approver(checker, approval)
 
             return approval
@@ -1326,6 +1437,7 @@ class ContainmentTaskRepository(BaseRepository):
             approvals.verify_execution_approval(
                 record.plan_id,
                 verify_approver=checker,
+                task=record,
                 conn=tx,
             )
             self._execute_write(

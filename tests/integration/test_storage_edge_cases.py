@@ -184,8 +184,19 @@ def test_repository_update_and_query_methods_coverage(tmp_path: Path) -> None:
             expected_version=99,
         )
 
-    ev_sha = sha256_canonical_json(["e-1"])
-    plan_payload = {"action": "QUARANTINE_TASK"}
+    ev_sha = ctx.source_documents.compute_case_evidence_snapshot_sha256(case.case_id)
+    plan_payload = {
+        "actions": [
+            {
+                "action_key": "quarantine:p-1:LOT-X:FAC-1",
+                "action_type": "QUARANTINE_TASK",
+                "target_batch_id": "LOT-X",
+                "target_facility_id": "FAC-1",
+                "quantity_text": "10",
+                "unit": "cartons",
+            }
+        ]
+    }
     plan = ctx.plans.create(
         PlanRecord(
             plan_id="p-1",

@@ -88,7 +88,7 @@ def _seed_investigation(
             updated_at=ts,
         )
     )
-    ev = ctx.evidence_records.create(
+    ctx.evidence_records.create(
         EvidenceRecord(
             evidence_id=f"ev-v3-{suffix}",
             case_id=case.case_id,
@@ -116,7 +116,7 @@ def _seed_investigation(
             updated_at=ts,
         )
     )
-    return inv, sha256_canonical_json([ev.evidence_id])
+    return inv, ctx.source_documents.compute_case_evidence_snapshot_sha256(case.case_id)
 
 
 def _make_plan(
@@ -128,8 +128,21 @@ def _make_plan(
     ts: str,
     plan_id: str = "plan-v3-1",
     version: int = 1,
+    action_suffix: str = "1",
 ) -> PlanRecord:
-    payload = {"action": "HOLD_TASK", "target_batch": "LOT-1", "version": version}
+    payload = {
+        "actions": [
+            {
+                "action_key": f"hold:{plan_id}:{action_suffix}",
+                "action_type": "HOLD_TASK",
+                "target_batch_id": "LOT-1",
+                "target_facility_id": "FAC-1",
+                "quantity_text": "10",
+                "unit": "boxes",
+            }
+        ],
+        "version": version,
+    }
     return ctx.plans.create(
         PlanRecord(
             plan_id=plan_id,
@@ -369,6 +382,7 @@ def test_plan_transition_from_passed_to_failed_invalidates_approval_and_blocks_t
         ev_sha=ev_sha,
         verification_status="PASSED",
         ts=now,
+        action_suffix="revoked-role",
     )
     gateway, human_ctx = _trusted_gateway(ctx)
     appr = gateway.submit_decision(
@@ -435,6 +449,7 @@ def test_toctou_and_concurrent_verification_downgrade_cannot_bypass_task_gate(
         ev_sha=ev_sha,
         verification_status="PASSED",
         ts=now,
+        action_suffix="race-tx",
     )
     gateway, human_ctx = _trusted_gateway(ctx)
     appr = gateway.submit_decision(
@@ -544,6 +559,7 @@ def test_default_approval_gateway_fails_closed_when_auth_absent(tmp_path: Path) 
         ev_sha=ev_sha,
         verification_status="PASSED",
         ts=now,
+        action_suffix="revoked-role",
     )
 
     # Default ApprovalGateway(ctx) must instantiate FailClosedApproverAuthorizer and reject
@@ -605,6 +621,7 @@ def test_direct_repository_bypass_and_forged_or_replayed_grants_are_rejected(
         ev_sha=ev_sha,
         verification_status="PASSED",
         ts=now,
+        action_suffix="revoked-role",
     )
 
     rec = ApprovalRecord(
@@ -692,6 +709,7 @@ def test_random_approver_id_and_actor_spoofing_are_rejected(tmp_path: Path) -> N
         ev_sha=ev_sha,
         verification_status="PASSED",
         ts=now,
+        action_suffix="revoked-role",
     )
     gateway, _ = _trusted_gateway(ctx)
 
@@ -775,6 +793,7 @@ def test_llm_and_untrusted_actor_sources_cannot_create_approvals_even_with_permi
         ev_sha=ev_sha,
         verification_status="PASSED",
         ts=now,
+        action_suffix="revoked-role",
     )
 
     class _MisconfiguredPermissiveAuthorizer:
@@ -832,6 +851,7 @@ def test_execution_time_verify_approver_callback_blocks_revoked_actor_role(
         ev_sha=ev_sha,
         verification_status="PASSED",
         ts=now,
+        action_suffix="revoked-role",
     )
     gateway, human_ctx = _trusted_gateway(ctx)
 

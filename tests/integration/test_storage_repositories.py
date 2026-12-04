@@ -96,8 +96,31 @@ def _seed_case_investigation_plan(
             updated_at=now,
         )
     )
-    ev_sha = sha256_canonical_json({"evidence_ids": ["ev-1"]})
-    plan_payload = {"actions": [{"type": "HOLD_TASK", "batch": "LOT-SYN-100"}]}
+    ctx.evidence_records.create(
+        EvidenceRecord(
+            evidence_id=f"ev-seed-{case_id}",
+            case_id=case.case_id,
+            document_id=None,
+            record_type="receipt",
+            original_payload_json={"lot": "LOT-1", "qty": "5 units"},
+            normalized_payload_json={"lot": "LOT-1", "quantity_text": "5", "unit": "units"},
+            provenance_json={"source_label": "seed.csv", "locator": "row:1"},
+            created_at=now,
+        )
+    )
+    ev_sha = ctx.source_documents.compute_case_evidence_snapshot_sha256(case.case_id)
+    plan_payload = {
+        "actions": [
+            {
+                "action_key": "idempotent-key-001",
+                "action_type": "HOLD_TASK",
+                "target_batch_id": "LOT-1",
+                "target_facility_id": "FAC-1",
+                "quantity_text": "5",
+                "unit": "units",
+            }
+        ]
+    }
     plan = ctx.plans.create(
         PlanRecord(
             plan_id=plan_id,
@@ -118,7 +141,16 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
     ctx = _make_storage(db_file)
     now = utc_now_iso()
 
-    case, inv, plan = _seed_case_investigation_plan(ctx)
+    case = ctx.cases.create(
+        CaseRecord(
+            case_id="case-synth-01",
+            title="Synthetic Recall Notice Batch LOT-SYN-100",
+            recall_source_id="FDA-SYNTH-2026-001",
+            status=CaseStatus.NEW,
+            created_at=now,
+            updated_at=now,
+        )
+    )
 
     # Update case status
     updated_case = ctx.cases.update_status(case.case_id, CaseStatus.AWAITING_APPROVAL)
@@ -158,15 +190,62 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
         )
     )
 
+    inv = ctx.investigations.create(
+        InvestigationRecord(
+            investigation_id="inv-synth-01",
+            case_id=case.case_id,
+            status="RUNNING",
+            graph_thread_id="thread-synth-01",
+            state_version=0,
+            state_json={"step": "intake"},
+            created_at=now,
+            updated_at=now,
+        )
+    )
+
     # Investigation state update with optimistic version check
     updated_inv = ctx.investigations.update_state(
         inv.investigation_id,
         status="AWAITING_APPROVAL",
         state_version=1,
-        state_json={"step": "approval_gate", "plan_id": plan.plan_id},
+        state_json={"step": "approval_gate", "plan_id": "plan-synth-01"},
         expected_version=0,
     )
     assert updated_inv.state_version == 1
+
+    ev_sha = ctx.source_documents.compute_case_evidence_snapshot_sha256(case.case_id)
+    plan_payload = {
+        "actions": [
+            {
+                "action_key": "hold:plan-synth-01:LOT-SYN-100:FAC-SYN-A",
+                "action_type": "HOLD_TASK",
+                "target_batch_id": "LOT-SYN-100",
+                "target_facility_id": "FAC-SYN-A",
+                "quantity_text": "15.5",
+                "unit": "boxes",
+            },
+            {
+                "action_key": "hold:plan-synth-01:LOT-SYN-100:FAC-SYN-B",
+                "action_type": "HOLD_TASK",
+                "target_batch_id": "LOT-SYN-100",
+                "target_facility_id": "FAC-SYN-B",
+                "quantity_text": None,
+                "unit": None,
+            },
+        ]
+    }
+    plan = ctx.plans.create(
+        PlanRecord(
+            plan_id="plan-synth-01",
+            investigation_id=inv.investigation_id,
+            version=1,
+            plan_json=plan_payload,
+            evidence_snapshot_sha256=ev_sha,
+            plan_sha256=sha256_canonical_json(plan_payload),
+            verification_status="PASSED",
+            created_at=now,
+        )
+    )
 
     # Approval bound to plan hashes + later invalidation via ApprovalGateway
     gateway = ApprovalGateway(ctx, authorizer=_VerifiedTestApprover({"approver-demo-1"}))

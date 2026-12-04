@@ -8,6 +8,7 @@ from pharmashield.domain.enums import (
     ToolStatus,
 )
 from pharmashield.domain.models import (
+    EXECUTABLE_CONTAINMENT_ACTION_TYPES,
     PLAN_VERIFICATION_PASSED_STATUS,
     ApprovalRecord,
     ApprovalRequest,
@@ -15,10 +16,14 @@ from pharmashield.domain.models import (
     ContainmentTaskRecord,
     EvidenceRecord,
     InvestigationRecord,
+    PlanContainmentAction,
     PlanRecord,
     SchemaMigrationRecord,
     SourceDocumentRecord,
     ToolInvocationRecord,
+    compute_evidence_snapshot_sha256,
+    extract_containment_actions_from_plan,
+    verify_containment_task_matches_plan,
 )
 from pharmashield.domain.quantities import (
     Quantity,
@@ -44,10 +49,12 @@ __all__ = [
     "CaseRecord",
     "CaseStatus",
     "ContainmentTaskRecord",
+    "EXECUTABLE_CONTAINMENT_ACTION_TYPES",
     "EvidenceRecord",
     "EvidenceStatus",
     "InvestigationRecord",
     "PLAN_VERIFICATION_PASSED_STATUS",
+    "PlanContainmentAction",
     "PlanRecord",
     "Quantity",
     "SchemaMigrationRecord",
@@ -56,6 +63,8 @@ __all__ = [
     "ToolInvocationRecord",
     "ToolStatus",
     "canonical_json_dumps",
+    "compute_evidence_snapshot_sha256",
+    "extract_containment_actions_from_plan",
     "from_storage_quantity_pair",
     "normalize_utc_iso8601",
     "parse_decimal_quantity",
@@ -66,4 +75,5 @@ __all__ = [
     "utc_now_iso",
     "validate_sha256_hex",
     "validate_strict_json_value",
+    "verify_containment_task_matches_plan",
 ]

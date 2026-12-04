@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hmac
-from typing import Any
+from collections.abc import Iterable
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from pharmashield.domain.enums import (
     ApprovalDecision,
@@ -18,6 +19,7 @@ from pharmashield.domain.utils import (
     canonical_json_dumps,
     normalize_utc_iso8601,
     parse_json_object_or_array,
+    sha256_canonical_json,
     sha256_text,
     validate_sha256_hex,
     validate_strict_json_value,
@@ -25,6 +27,7 @@ from pharmashield.domain.utils import (
 from pharmashield.exceptions import DataValidationError
 
 PLAN_VERIFICATION_PASSED_STATUS = "PASSED"
+EXECUTABLE_CONTAINMENT_ACTION_TYPES: frozenset[str] = frozenset({"HOLD_TASK", "QUARANTINE_TASK"})
 
 
 def _require_non_empty_str(value: object, *, field_name: str) -> str:
@@ -450,3 +453,237 @@ class SchemaMigrationRecord(BaseModel):
     @classmethod
     def _validate_applied_at(cls, value: object) -> str:
         return normalize_utc_iso8601(value)  # type: ignore[arg-type]
+
+
+class PlanContainmentAction(BaseModel):
+    """Executable containment action schema extracted deterministically from `plan_json`."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    action_key: str
+    action_type: Literal["HOLD_TASK", "QUARANTINE_TASK"]
+    target_batch_id: str
+    target_facility_id: str
+    quantity_text: str | None = None
+    unit: str | None = None
+    action_id: str | None = None
+    rationale: str | None = None
+    evidence_refs: list[Any] | None = None
+
+    @field_validator("action_key", "target_batch_id", "target_facility_id")
+    @classmethod
+    def _non_empty(cls, value: object, info: Any) -> str:
+        return _require_non_empty_str(value, field_name=info.field_name)
+
+    @field_validator("action_id", "rationale")
+    @classmethod
+    def _optional_non_empty(cls, value: object, info: Any) -> str | None:
+        if value is None:
+            return None
+        return _require_non_empty_str(value, field_name=info.field_name)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _validate_quantity_pair(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            qty_text, unit_text = to_storage_quantity_pair(
+                data.get("quantity_text"),
+                data.get("unit"),
+            )
+            updated = dict(data)
+            updated["quantity_text"] = qty_text
+            updated["unit"] = unit_text
+            return updated
+        return data
+
+
+def extract_containment_actions_from_plan(
+    plan: PlanRecord,
+) -> tuple[dict[str, PlanContainmentAction], dict[str, str]]:
+    """Parse `plan.plan_json` deterministically into executable containment actions.
+
+    Returns `(containment_actions_by_key, non_containment_action_types_by_key)`.
+    Rejects missing/empty/malformed `actions` lists or duplicate `action_key` values.
+    """
+    parsed = parse_json_object_or_array(plan.plan_json, field_name="plan_json")
+    if not isinstance(parsed, dict):
+        raise DataValidationError("plan_json must decode to a JSON object.")
+
+    raw_actions = parsed.get("actions")
+    if not isinstance(raw_actions, list) or len(raw_actions) == 0:
+        raise DataValidationError(
+            "plan_json must contain a non-empty 'actions' list of approved actions."
+        )
+
+    containment_actions: dict[str, PlanContainmentAction] = {}
+    non_containment_types: dict[str, str] = {}
+    seen_keys: set[str] = set()
+
+    for index, raw_entry in enumerate(raw_actions):
+        if not isinstance(raw_entry, dict):
+            raise DataValidationError(f"plan_json.actions[{index}] must be a JSON object.")
+
+        raw_type = _require_non_empty_str(
+            raw_entry.get("action_type"),
+            field_name=f"plan_json.actions[{index}].action_type",
+        )
+        raw_key_obj = raw_entry.get("action_key")
+        cleaned_key: str | None = None
+        if raw_key_obj is not None:
+            cleaned_key = _require_non_empty_str(
+                raw_key_obj,
+                field_name=f"plan_json.actions[{index}].action_key",
+            )
+            if cleaned_key in seen_keys:
+                raise DataValidationError(
+                    f"Duplicate action_key {cleaned_key!r} inside plan_json.actions."
+                )
+            seen_keys.add(cleaned_key)
+
+        if raw_type in EXECUTABLE_CONTAINMENT_ACTION_TYPES:
+            try:
+                validated = PlanContainmentAction.model_validate(raw_entry)
+            except ValidationError as exc:
+                raise DataValidationError(
+                    f"Invalid containment action at plan_json.actions[{index}]: {exc}"
+                ) from exc
+            containment_actions[validated.action_key] = validated
+        elif cleaned_key is not None:
+            non_containment_types[cleaned_key] = raw_type
+
+    return containment_actions, non_containment_types
+
+
+def verify_containment_task_matches_plan(
+    plan: PlanRecord,
+    task: ContainmentTaskRecord,
+) -> PlanContainmentAction:
+    """Verify deterministically that `task` matches an approved containment action in `plan`."""
+    if not hmac.compare_digest(task.plan_id, plan.plan_id):
+        raise DataValidationError(
+            f"Task {task.task_id!r} plan_id {task.plan_id!r} does not match plan {plan.plan_id!r}."
+        )
+
+    containment_actions, non_containment_types = extract_containment_actions_from_plan(plan)
+
+    if task.action_key in non_containment_types:
+        non_exec_type = non_containment_types[task.action_key]
+        raise DataValidationError(
+            f"Action {task.action_key!r} has non-containment action_type={non_exec_type!r}; "
+            "only HOLD_TASK or QUARANTINE_TASK may create containment tasks."
+        )
+
+    matched = containment_actions.get(task.action_key)
+    if matched is None:
+        raise DataValidationError(
+            f"Containment task action_key {task.action_key!r} is not present in approved "
+            f"plan {plan.plan_id!r}."
+        )
+
+    if not hmac.compare_digest(matched.target_batch_id, task.target_batch_id):
+        raise DataValidationError(
+            f"Containment task target_batch_id {task.target_batch_id!r} does not match "
+            f"approved action batch {matched.target_batch_id!r}."
+        )
+
+    if not hmac.compare_digest(matched.target_facility_id, task.target_facility_id):
+        raise DataValidationError(
+            f"Containment task target_facility_id {task.target_facility_id!r} does not match "
+            f"approved action facility {matched.target_facility_id!r}."
+        )
+
+    task_qty, task_unit = to_storage_quantity_pair(task.quantity_text, task.unit)
+    if matched.quantity_text != task_qty or matched.unit != task_unit:
+        raise DataValidationError(
+            "Containment task quantity/unit "
+            f"({task_qty!r}, {task_unit!r}) does not match approved action "
+            f"({matched.quantity_text!r}, {matched.unit!r})."
+        )
+
+    return matched
+
+
+def compute_evidence_snapshot_sha256(
+    *,
+    case_id: str,
+    source_documents: Iterable[SourceDocumentRecord] = (),
+    evidence_records: Iterable[EvidenceRecord] = (),
+) -> str:
+    """Build deterministic canonical evidence snapshot digest across case documents & evidence.
+
+    Canonical rules:
+    - Requires non-empty `case_id` and at least one source document or evidence record.
+    - Enforces strict case scoping and rejects duplicate IDs.
+    - Orders `source_documents` by `document_id` ASC and `evidence_records` by `evidence_id` ASC
+      so insertion/query row order cannot alter the digest.
+    - Serializes all canonical fields via `sha256_canonical_json` (sorted keys, compact JSON).
+    """
+    cleaned_case_id = _require_non_empty_str(case_id, field_name="case_id")
+
+    docs_list = list(source_documents)
+    evs_list = list(evidence_records)
+    if not docs_list and not evs_list:
+        raise DataValidationError(
+            f"Cannot compute evidence snapshot for case {cleaned_case_id!r}: "
+            "no source_documents or evidence_records exist."
+        )
+
+    seen_doc_ids: set[str] = set()
+    for doc in docs_list:
+        if doc.case_id != cleaned_case_id:
+            raise DataValidationError(
+                f"SourceDocument {doc.document_id!r} belongs to case {doc.case_id!r}, "
+                f"expected {cleaned_case_id!r}."
+            )
+        if doc.document_id in seen_doc_ids:
+            raise DataValidationError(
+                f"Duplicate source_document {doc.document_id!r} in snapshot."
+            )
+        seen_doc_ids.add(doc.document_id)
+
+    seen_ev_ids: set[str] = set()
+    for ev in evs_list:
+        if ev.case_id != cleaned_case_id:
+            raise DataValidationError(
+                f"EvidenceRecord {ev.evidence_id!r} belongs to case {ev.case_id!r}, "
+                f"expected {cleaned_case_id!r}."
+            )
+        if ev.evidence_id in seen_ev_ids:
+            raise DataValidationError(f"Duplicate evidence_record {ev.evidence_id!r} in snapshot.")
+        seen_ev_ids.add(ev.evidence_id)
+
+    sorted_docs = sorted(docs_list, key=lambda d: d.document_id)
+    sorted_evs = sorted(evs_list, key=lambda e: e.evidence_id)
+
+    snapshot_payload = {
+        "snapshot_version": 1,
+        "case_id": cleaned_case_id,
+        "source_documents": [
+            {
+                "document_id": doc.document_id,
+                "case_id": doc.case_id,
+                "source_type": doc.source_type,
+                "source_uri": doc.source_uri,
+                "filename": doc.filename,
+                "sha256": doc.sha256,
+                "media_type": doc.media_type,
+                "imported_at": doc.imported_at,
+                "metadata_json": doc.metadata_json,
+            }
+            for doc in sorted_docs
+        ],
+        "evidence_records": [
+            {
+                "evidence_id": ev.evidence_id,
+                "case_id": ev.case_id,
+                "document_id": ev.document_id,
+                "record_type": ev.record_type,
+                "original_payload_json": ev.original_payload_json,
+                "normalized_payload_json": ev.normalized_payload_json,
+                "provenance_json": ev.provenance_json,
+                "created_at": ev.created_at,
+            }
+            for ev in sorted_evs
+        ],
+    }
+    return sha256_canonical_json(snapshot_payload)

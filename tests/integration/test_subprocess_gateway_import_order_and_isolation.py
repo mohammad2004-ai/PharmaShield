@@ -92,14 +92,27 @@ inv = ctx.investigations.create(
         updated_at=now,
     )
 )
-payload = {"action": "HOLD_TASK", "batch": "LOT-SUB"}
+payload = {
+    "actions": [
+        {
+            "action_key": "hold:plan-sub-1:LOT-SUB:FAC-SUB",
+            "action_type": "HOLD_TASK",
+            "target_batch_id": "LOT-SUB",
+            "target_facility_id": "FAC-SUB",
+            "quantity_text": "5",
+            "unit": "boxes",
+        }
+    ]
+}
 plan = ctx.plans.create(
     PlanRecord(
         plan_id="plan-sub-1",
         investigation_id=inv.investigation_id,
         version=1,
         plan_json=payload,
-        evidence_snapshot_sha256=sha256_canonical_json([ev.evidence_id]),
+        evidence_snapshot_sha256=ctx.source_documents.compute_case_evidence_snapshot_sha256(
+            "case-sub-1"
+        ),
         plan_sha256=sha256_canonical_json(payload),
         verification_status="PASSED",
         created_at=now,
