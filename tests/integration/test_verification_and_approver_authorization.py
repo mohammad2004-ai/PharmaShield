@@ -32,10 +32,15 @@ from pharmashield.services import (
     AuthorizationCheckResult,
     FailClosedApproverAuthorizer,
 )
-from pharmashield.storage import DatabaseManager, StorageContext, initialize_database
+from pharmashield.storage import (
+    DatabaseManager,
+    StorageContext,
+    _approval_grant,
+    initialize_database,
+)
 from pharmashield.storage._approval_grant import (
     ApprovalAuthorizationGrant,
-    issue_gateway_approval_grant,
+    claim_gateway_grant_issuer,
     revoke_gateway_approval_grant,
 )
 
@@ -228,7 +233,10 @@ def test_review_exploit_scenario_failed_plan_cannot_be_approved_or_executed(
         )
 
     with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
-        ctx.containment_tasks.create(_make_task(failed_plan.plan_id, ts=now))
+        ctx.containment_tasks.create(
+            _make_task(failed_plan.plan_id, ts=now),
+            verify_approver=lambda appr: appr.approver_id == "verified-pharmacist",
+        )
     assert ctx.containment_tasks.list_by_plan(failed_plan.plan_id) == []
 
 
@@ -269,7 +277,10 @@ def test_non_passed_verification_statuses_reject_approve_and_execution(
 
     # Direct containment task attempt also fails
     with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=now))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=now),
+            verify_approver=lambda appr: appr.approver_id == "verified-pharmacist",
+        )
     assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
 
 
@@ -342,7 +353,10 @@ def test_only_passed_plan_with_authorized_human_approve_allows_task_creation(
         context=human_ctx,
         decided_at=now,
     )
-    task = ctx.containment_tasks.create(_make_task(passed_plan.plan_id, ts=now))
+    task = ctx.containment_tasks.create(
+        _make_task(passed_plan.plan_id, ts=now),
+        verify_approver=lambda record: record.approver_id == "verified-pharmacist",
+    )
     assert ctx.approvals.get_by_id(appr.approval_id) == appr
     assert ctx.containment_tasks.get_by_id(task.task_id) == task
 
@@ -380,13 +394,19 @@ def test_plan_transition_from_passed_to_failed_invalidates_approval_and_blocks_t
     assert reloaded is not None and reloaded.invalidated_at is not None
 
     with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=now, suffix="after-fail"))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=now, suffix="after-fail"),
+            verify_approver=lambda record: record.approver_id == "verified-pharmacist",
+        )
     assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
 
     # Switching back to PASSED does NOT revive the invalidated approval; re-approval is required
     ctx.plans.update_verification_status(plan.plan_id, "PASSED")
     with pytest.raises(IntegrityViolationError, match="invalidated"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=now, suffix="revive-attempt"))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=now, suffix="revive-attempt"),
+            verify_approver=lambda record: record.approver_id == "verified-pharmacist",
+        )
 
     # Even if verification_status were altered in SQL while invalidated_at stays NULL
     with ctx.db.transaction() as tx:
@@ -399,7 +419,10 @@ def test_plan_transition_from_passed_to_failed_invalidates_approval_and_blocks_t
             (plan.plan_id,),
         )
     with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=now, suffix="sql-flip"))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=now, suffix="sql-flip"),
+            verify_approver=lambda record: record.approver_id == "verified-pharmacist",
+        )
 
 
 def test_toctou_and_concurrent_verification_downgrade_cannot_bypass_task_gate(
@@ -432,11 +455,17 @@ def test_toctou_and_concurrent_verification_downgrade_cannot_bypass_task_gate(
     )
 
     # Sequential TOCTOU simulation: standalone check passes, then status flips before create()
-    checked = ctx.approvals.verify_execution_approval(plan.plan_id)
+    checked = ctx.approvals.verify_execution_approval(
+        plan.plan_id,
+        verify_approver=lambda record: record.approver_id == "verified-pharmacist",
+    )
     assert checked.approval_id == appr.approval_id
     ctx.plans.update_verification_status(plan.plan_id, "FAILED")
     with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=now, suffix="seq-toctou"))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=now, suffix="seq-toctou"),
+            verify_approver=lambda record: record.approver_id == "verified-pharmacist",
+        )
     assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
 
     # Reset to PASSED with fresh approval and race task creation against verification downgrade
@@ -463,7 +492,10 @@ def test_toctou_and_concurrent_verification_downgrade_cannot_bypass_task_gate(
         worker_ctx = StorageContext(DatabaseManager(StorageConfig(db_path=db_file)))
         barrier.wait()
         try:
-            worker_ctx.containment_tasks.create(_make_task(plan.plan_id, ts=now, suffix="race-tx"))
+            worker_ctx.containment_tasks.create(
+                _make_task(plan.plan_id, ts=now, suffix="race-tx"),
+                verify_approver=lambda record: record.approver_id == "verified-pharmacist",
+            )
             created_during_race = True
         except IntegrityViolationError:
             created_during_race = False
@@ -495,7 +527,10 @@ def test_toctou_and_concurrent_verification_downgrade_cannot_bypass_task_gate(
 
     # Regardless of race outcome, NO further tasks may ever succeed after FAILED
     with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=now, suffix="after-race"))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=now, suffix="after-race"),
+            verify_approver=lambda record: record.approver_id == "verified-pharmacist",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -595,19 +630,61 @@ def test_direct_repository_bypass_and_forged_or_replayed_grants_are_rejected(
         with pytest.raises(ApprovalAuthorizationError, match="ApprovalGateway"):
             ctx.approvals.create(rec, authorization_grant=forged)
 
-    # Direct instantiation of ApprovalAuthorizationGrant outside issuer fails
-    with pytest.raises(ApprovalAuthorizationError, match="cannot be instantiated"):
-        ApprovalAuthorizationGrant(nonce="n", signature="s", _issuer=object())
+    # Standalone issue_gateway_approval_grant must not exist, and issuer claim is exhausted
+    assert not hasattr(_approval_grant, "issue_gateway_approval_grant")
+    with pytest.raises(ApprovalAuthorizationError, match="already been claimed"):
+        claim_gateway_grant_issuer()
 
-    # Grant bound to record 1 cannot be replayed or swapped onto record 2
-    grant = issue_gateway_approval_grant(rec)
-    swapped_rec = rec.model_copy(update={"approval_id": "appr-swapped", "approver_id": "attacker"})
-    with pytest.raises(ApprovalAuthorizationError, match="does not match"):
-        ctx.approvals.create(swapped_rec, authorization_grant=grant)
-    # Single-use: once failed/consumed, even the original record cannot reuse that nonce
+    # Direct instantiation of ApprovalAuthorizationGrant outside vault fails
+    with pytest.raises(ApprovalAuthorizationError, match="cannot be instantiated"):
+        ApprovalAuthorizationGrant(
+            grant_id="g1",
+            nonce="n",
+            signature="s",
+            issued_at=now,
+            record=rec,
+            _seal=b"fake-seal",
+        )
+
+    # Capture a genuine grant from an authorized gateway path before consuming it
+    gateway, human_ctx = _trusted_gateway(ctx)
+    captured_grant: ApprovalAuthorizationGrant | None = None
+    orig_create = ctx.approvals.create
+
+    class _GrantCapturedAbort(Exception):
+        pass
+
+    def _intercept_create(
+        record: ApprovalRecord,
+        *,
+        authorization_grant: object | None = None,
+        conn: object | None = None,
+    ) -> ApprovalRecord:
+        nonlocal captured_grant
+        assert isinstance(authorization_grant, ApprovalAuthorizationGrant)
+        captured_grant = authorization_grant
+        raise _GrantCapturedAbort
+
+    ctx.approvals.create = _intercept_create  # type: ignore[method-assign]
+    with pytest.raises(_GrantCapturedAbort):
+        gateway.submit_decision(
+            ApprovalRequest(
+                approval_id="appr-real-req",
+                plan_id=plan.plan_id,
+                plan_sha256=plan.plan_sha256,
+                evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
+                approver_id="verified-pharmacist",
+                decision=ApprovalDecision.APPROVE,
+            ),
+            context=human_ctx,
+            decided_at=now,
+        )
+    ctx.approvals.create = orig_create  # type: ignore[method-assign]
+    assert captured_grant is not None
+    # Note: submit_decision's finally revoked the aborted grant -> trying it raises forged/consumed
+    revoke_gateway_approval_grant(captured_grant)
     with pytest.raises(ApprovalAuthorizationError, match="already been consumed"):
-        ctx.approvals.create(rec, authorization_grant=grant)
-    revoke_gateway_approval_grant(grant)
+        ctx.approvals.create(rec, authorization_grant=captured_grant)
     assert ctx.approvals.list_by_plan(plan.plan_id) == []
 
 

@@ -203,7 +203,8 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
             status=TaskStatus.CREATED,
             created_at=now,
             created_by="executor-demo",
-        )
+        ),
+        verify_approver=lambda appr: appr.approver_id == "approver-demo-1",
     )
     task_unknown = ctx.containment_tasks.create(
         ContainmentTaskRecord(
@@ -217,7 +218,8 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
             status=TaskStatus.PENDING,
             created_at=now,
             created_by="executor-demo",
-        )
+        ),
+        verify_approver=lambda appr: appr.approver_id == "approver-demo-1",
     )
 
     # Tool invocation start and completion
@@ -416,7 +418,8 @@ def test_foreign_keys_block_nonexistent_references_and_cross_case_links(tmp_path
                 status=TaskStatus.PENDING,
                 created_at=now,
                 created_by="op-1",
-            )
+            ),
+            verify_approver=lambda appr: appr.approver_id == "approver-1",
         )
 
     # Cross-case fabricated relationship: evidence in case-2 pointing to document in case-1
@@ -535,7 +538,8 @@ def test_unique_constraints_and_approval_hash_binding(tmp_path: Path) -> None:
             status=TaskStatus.CREATED,
             created_at=now,
             created_by="exec-1",
-        )
+        ),
+        verify_approver=lambda appr: appr.approver_id == "approver-demo",
     )
     with pytest.raises(DuplicateRecordError):
         ctx.containment_tasks.create(
@@ -550,7 +554,8 @@ def test_unique_constraints_and_approval_hash_binding(tmp_path: Path) -> None:
                 status=TaskStatus.CREATED,
                 created_at=now,
                 created_by="exec-1",
-            )
+            ),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
         )
 
     # Approval with mismatched plan_sha256 must fail

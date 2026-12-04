@@ -6,7 +6,9 @@ from pharmashield.services.approval_gateway import (
     ApprovalSubmissionContext,
     ApproverAuthorizer,
     AuthorizationCheckResult,
+    ExecutionApproverVerifier,
     FailClosedApproverAuthorizer,
+    FailClosedExecutionApproverVerifier,
 )
 
 __all__ = [
@@ -15,5 +17,7 @@ __all__ = [
     "ApprovalSubmissionContext",
     "ApproverAuthorizer",
     "AuthorizationCheckResult",
+    "ExecutionApproverVerifier",
     "FailClosedApproverAuthorizer",
+    "FailClosedExecutionApproverVerifier",
 ]

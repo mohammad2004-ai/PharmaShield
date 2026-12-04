@@ -5,7 +5,7 @@ from __future__ import annotations
 import hmac
 import sqlite3
 from collections.abc import Callable
-from typing import TypeVar
+from typing import Protocol, TypeVar
 
 from pharmashield.config import StorageConfig
 from pharmashield.domain.enums import ApprovalDecision, CaseStatus, TaskStatus, ToolStatus
@@ -39,6 +39,51 @@ from pharmashield.storage.connection import DatabaseManager
 from pharmashield.storage.migrations import MigrationRunner
 
 ModelT = TypeVar("ModelT")
+
+
+class _ExecutionApproverVerifier(Protocol):
+    def is_approver_currently_authorized(self, approval: ApprovalRecord) -> bool: ...
+
+
+LiveApproverVerifier = Callable[[ApprovalRecord], bool] | _ExecutionApproverVerifier
+
+
+def _resolve_live_approver_checker(verify_approver: object) -> Callable[[ApprovalRecord], bool]:
+    """Validate that a non-None live approver verification provider was supplied."""
+    if verify_approver is None:
+        raise ApprovalAuthorizationError(
+            "Fail-closed: live approver re-verification (verify_approver) is mandatory "
+            "before creating containment tasks and cannot be None."
+        )
+    method = getattr(verify_approver, "is_approver_currently_authorized", None)
+    if callable(method):
+        return method
+    if callable(verify_approver):
+        return verify_approver
+    raise ApprovalAuthorizationError(
+        "Invalid verify_approver provider: expected a callable or ExecutionApproverVerifier."
+    )
+
+
+def _evaluate_live_approver(
+    checker: Callable[[ApprovalRecord], bool],
+    approval: ApprovalRecord,
+) -> None:
+    """Invoke the live approver verifier inside the transaction and fail closed."""
+    try:
+        authorized = checker(approval)
+    except ApprovalAuthorizationError:
+        raise
+    except Exception as exc:
+        raise ApprovalAuthorizationError(
+            f"Live approver re-verification failed with error for "
+            f"{approval.approver_id!r}: {exc}"
+        ) from exc
+    if authorized is not True:
+        raise ApprovalAuthorizationError(
+            f"Cannot create containment task: approver {approval.approver_id!r} "
+            f"failed live execution-time authorization check."
+        )
 
 
 def _translate_sqlite_error(exc: sqlite3.Error, *, context: str) -> StorageError:
@@ -857,7 +902,7 @@ class ApprovalRepository(BaseRepository):
         Direct calls bypassing ApprovalGateway fail closed. APPROVE decisions also
         require the referenced plan's deterministic verification_status to be 'PASSED'.
         """
-        consume_gateway_approval_grant(authorization_grant, record)
+        grant_issued_at = consume_gateway_approval_grant(authorization_grant, record)
         with self._db.transaction(conn) as tx:
             plan_row = tx.execute(
                 """
@@ -914,6 +959,45 @@ class ApprovalRepository(BaseRepository):
                 raise IntegrityViolationError(
                     f"Approval {record.approval_id!r} hashes do not match plan {record.plan_id!r}."
                 )
+
+            inv_row = tx.execute(
+                """
+                SELECT case_id
+                FROM investigations
+                WHERE investigation_id = ?;
+                """,
+                (plan.investigation_id,),
+            ).fetchone()
+            if inv_row is not None:
+                case_id = str(inv_row["case_id"])
+                stale_ev = tx.execute(
+                    """
+                    SELECT evidence_id
+                    FROM evidence_records
+                    WHERE case_id = ? AND (created_at > ? OR created_at > ?)
+                    LIMIT 1;
+                    """,
+                    (case_id, record.decided_at, grant_issued_at),
+                ).fetchone()
+                if stale_ev is not None:
+                    raise IntegrityViolationError(
+                        f"Cannot record approval {record.approval_id!r}: case evidence "
+                        f"{stale_ev['evidence_id']!r} changed after approval grant issuance."
+                    )
+                stale_doc = tx.execute(
+                    """
+                    SELECT document_id
+                    FROM source_documents
+                    WHERE case_id = ? AND (imported_at > ? OR imported_at > ?)
+                    LIMIT 1;
+                    """,
+                    (case_id, record.decided_at, grant_issued_at),
+                ).fetchone()
+                if stale_doc is not None:
+                    raise IntegrityViolationError(
+                        f"Cannot record approval {record.approval_id!r}: source document "
+                        f"{stale_doc['document_id']!r} changed after approval grant issuance."
+                    )
 
             tx.execute(
                 """
@@ -1017,15 +1101,17 @@ class ApprovalRepository(BaseRepository):
         self,
         plan_id: str,
         *,
-        verify_approver: Callable[[ApprovalRecord], bool] | None = None,
+        verify_approver: LiveApproverVerifier | None = None,
         conn: sqlite3.Connection | None = None,
     ) -> ApprovalRecord:
-        """Verify that `plan_id` passed deterministic checks and has an active APPROVE.
+        """Verify `plan_id` passed deterministic checks, has active APPROVE, and re-verify actor.
 
+        Fails closed when `verify_approver` is None or does not return exact `True`.
         Enforces all human-approval and deterministic-verification invariants inside an
         atomic read/write transaction so concurrent plan, verification_status, or
         evidence mutations cannot slip between verification and containment task creation.
         """
+        checker = _resolve_live_approver_checker(verify_approver)
         with self._db.transaction(conn) as tx:
             plan_row = tx.execute(
                 """
@@ -1177,11 +1263,7 @@ class ApprovalRepository(BaseRepository):
                     f"{approval.approval_id!r}; re-approval is required."
                 )
 
-            if verify_approver is not None and verify_approver(approval) is not True:
-                raise ApprovalAuthorizationError(
-                    f"Cannot create containment task: approver {approval.approver_id!r} "
-                    f"failed live execution-time authorization check."
-                )
+            _evaluate_live_approver(checker, approval)
 
             return approval
 
@@ -1234,15 +1316,16 @@ class ContainmentTaskRepository(BaseRepository):
         self,
         record: ContainmentTaskRecord,
         *,
-        verify_approver: Callable[[ApprovalRecord], bool] | None = None,
+        verify_approver: LiveApproverVerifier | None = None,
         conn: sqlite3.Connection | None = None,
     ) -> ContainmentTaskRecord:
-        """Persist a local containment task after verifying PASSED plan and APPROVE gate."""
+        """Persist a local containment task after PASSED plan, APPROVE, and live actor check."""
+        checker = _resolve_live_approver_checker(verify_approver)
         approvals = ApprovalRepository(self._db)
         with self._db.transaction(conn) as tx:
             approvals.verify_execution_approval(
                 record.plan_id,
-                verify_approver=verify_approver,
+                verify_approver=checker,
                 conn=tx,
             )
             self._execute_write(

@@ -1,20 +1,23 @@
-"""Human Approval Gateway enforcing fail-closed approver authorization.
+"""Human Approval Gateway enforcing fail-closed approver & execution authorization.
 
 Trust-boundary separation:
 1. Human Approval UI collects user intent and session metadata; it is presentation only.
 2. ApprovalGateway verifies human session origin (blocking LLM/automated paths), delegates
    identity and permission verification to an application-level `ApproverAuthorizer`
-   (fail-closed by default), validates plan verification status, and mints a bound,
-   single-use grant for `ApprovalRepository`.
+   (fail-closed by default), validates plan verification status, and exercises the
+   sole claimed single-use capability to persist via `ApprovalRepository`.
 3. ApprovalRepository re-verifies plan integrity, verification status ('PASSED' for APPROVE),
-   version freshness, and hash matching inside an atomic SQLite transaction.
-4. Operational SQLite (`approvals`) and future Phase E JSONL audit logs persist decisions.
+   version freshness, and hash matching inside an atomic SQLite transaction, and requires
+   a mandatory live `verify_approver` re-verification before creating containment tasks.
+4. Operational SQLite (`approvals`, `containment_tasks`) and future Phase E JSONL audit logs
+   persist decisions and outcomes.
 """
 
 from __future__ import annotations
 
 import hmac
 import sqlite3
+from collections.abc import Callable
 from enum import StrEnum
 from typing import Protocol
 
@@ -28,10 +31,7 @@ from pharmashield.domain.models import (
 )
 from pharmashield.domain.utils import normalize_utc_iso8601, utc_now_iso
 from pharmashield.exceptions import ApprovalAuthorizationError, IntegrityViolationError
-from pharmashield.storage._approval_grant import (
-    issue_gateway_approval_grant,
-    revoke_gateway_approval_grant,
-)
+from pharmashield.storage._approval_grant import revoke_gateway_approval_grant
 from pharmashield.storage.repositories import StorageContext
 
 
@@ -69,7 +69,7 @@ class AuthorizationCheckResult(BaseModel):
 
 
 class ApproverAuthorizer(Protocol):
-    """Trusted application interface that verifies approver identity and permission.
+    """Trusted application interface verifying approver identity and permission at approval.
 
     Phase 1 includes `FailClosedApproverAuthorizer` by default so approvals cannot be
     authorized without wiring an authenticated application session/role provider in
@@ -82,7 +82,15 @@ class ApproverAuthorizer(Protocol):
         request: ApprovalRequest,
         context: ApprovalSubmissionContext,
     ) -> AuthorizationCheckResult:
-        """Return `authorized=True` only when the actor identity and permission are verified."""
+        """Return `authorized=True` only when actor identity and permission are verified."""
+        ...
+
+
+class ExecutionApproverVerifier(Protocol):
+    """Trusted runtime verifier confirming an approver still holds active permission."""
+
+    def is_approver_currently_authorized(self, approval: ApprovalRecord) -> bool:
+        """Return exact boolean `True` only if `approval.approver_id` still holds permission."""
         ...
 
 
@@ -103,6 +111,48 @@ class FailClosedApproverAuthorizer:
                 "application-layer ApproverAuthorizer before enabling live human approvals."
             ),
         )
+
+
+class FailClosedExecutionApproverVerifier:
+    """Default fail-closed verifier denying execution unless live permission is wired."""
+
+    def is_approver_currently_authorized(self, approval: ApprovalRecord) -> bool:
+        return False
+
+
+def _build_gateway_persister() -> Callable[..., ApprovalRecord]:
+    from pharmashield.storage._approval_grant import claim_gateway_grant_issuer
+
+    claimed_mint = claim_gateway_grant_issuer()
+
+    def persist_verified_approval(
+        storage: StorageContext,
+        record: ApprovalRecord,
+        *,
+        context: ApprovalSubmissionContext,
+        authorized: bool,
+        tx: sqlite3.Connection,
+    ) -> ApprovalRecord:
+        grant = claimed_mint(
+            record=record,
+            actor_source_value=context.actor_source.value,
+            actor_id=context.actor_id,
+            session_id=context.session_id,
+            authorized=authorized,
+        )
+        try:
+            return storage.approvals.create(
+                record,
+                authorization_grant=grant,
+                conn=tx,
+            )
+        finally:
+            revoke_gateway_approval_grant(grant)
+
+    return persist_verified_approval
+
+
+_PERSIST_VERIFIED_APPROVAL = _build_gateway_persister()
 
 
 class ApprovalGateway:
@@ -207,12 +257,10 @@ class ApprovalGateway:
                     f"expected {PLAN_VERIFICATION_PASSED_STATUS!r}."
                 )
 
-            grant = issue_gateway_approval_grant(record)
-            try:
-                return self._storage.approvals.create(
-                    record,
-                    authorization_grant=grant,
-                    conn=tx,
-                )
-            finally:
-                revoke_gateway_approval_grant(grant)
+            return _PERSIST_VERIFIED_APPROVAL(
+                self._storage,
+                record,
+                context=context,
+                authorized=auth_result.authorized,
+                tx=tx,
+            )

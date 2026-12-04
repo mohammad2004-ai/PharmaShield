@@ -237,7 +237,8 @@ def test_repository_update_and_query_methods_coverage(tmp_path: Path) -> None:
             status=TaskStatus.PENDING,
             created_at=now,
             created_by="op-demo",
-        )
+        ),
+        verify_approver=lambda record: record.approver_id == "approver-demo",
     )
     created_task = ctx.containment_tasks.update_status(task.task_id, TaskStatus.CREATED)
     assert created_task.status == TaskStatus.CREATED

@@ -305,7 +305,10 @@ def test_containment_task_blocked_without_approval(tmp_path: Path) -> None:
     )
 
     with pytest.raises(IntegrityViolationError, match="no active approval"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=now))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=now),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
+        )
     assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
 
 
@@ -347,7 +350,10 @@ def test_containment_task_blocked_for_non_approve_decisions(
     assert active is not None and active.decision == decision
 
     with pytest.raises(IntegrityViolationError, match="explicit 'APPROVE' is required"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=now))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=now),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
+        )
     assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
 
 
@@ -381,7 +387,10 @@ def test_containment_task_blocked_when_approval_invalidated_or_superseded_by_rej
     ctx.approvals.invalidate(appr.approval_id, invalidated_at=t2)
 
     with pytest.raises(IntegrityViolationError, match="invalidated"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=t2, suffix="after-inv"))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=t2, suffix="after-inv"),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
+        )
 
     # Also test APPROVE followed later by REJECT on the same plan
     _submit_test_approval(
@@ -400,7 +409,10 @@ def test_containment_task_blocked_when_approval_invalidated_or_superseded_by_rej
         reason="Revoked before execution",
     )
     with pytest.raises(IntegrityViolationError, match="REJECT"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=t2, suffix="after-rej"))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=t2, suffix="after-rej"),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
+        )
 
 
 def test_containment_task_blocked_when_approval_belongs_to_another_plan(tmp_path: Path) -> None:
@@ -444,7 +456,10 @@ def test_containment_task_blocked_when_approval_belongs_to_another_plan(tmp_path
     )
 
     with pytest.raises(IntegrityViolationError, match="no active approval"):
-        ctx.containment_tasks.create(_make_task(plan2.plan_id, ts=now))
+        ctx.containment_tasks.create(
+            _make_task(plan2.plan_id, ts=now),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
+        )
 
 
 def test_containment_task_blocked_when_plan_hash_diverges_from_approval(tmp_path: Path) -> None:
@@ -479,7 +494,10 @@ def test_containment_task_blocked_when_plan_hash_diverges_from_approval(tmp_path
             ('{"action":"destroy"}', plan.plan_id),
         )
     with pytest.raises(IntegrityViolationError, match="failed integrity check"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=now, suffix="a"))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=now, suffix="a"),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
+        )
 
     # Case B: both plan_json AND plan_sha256 updated in DB, leaving approval with old plan_sha256
     new_payload = {"action": "quarantine"}
@@ -489,7 +507,10 @@ def test_containment_task_blocked_when_plan_hash_diverges_from_approval(tmp_path
             ('{"action":"quarantine"}', sha256_canonical_json(new_payload), plan.plan_id),
         )
     with pytest.raises(IntegrityViolationError, match="plan_sha256 does not match"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=now, suffix="b"))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=now, suffix="b"),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
+        )
 
 
 def test_containment_task_blocked_when_evidence_changes_after_approval(tmp_path: Path) -> None:
@@ -535,7 +556,10 @@ def test_containment_task_blocked_when_evidence_changes_after_approval(tmp_path:
     assert reloaded_appr is not None and reloaded_appr.invalidated_at is not None
 
     with pytest.raises(IntegrityViolationError, match="invalidated"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=t2, suffix="ev1"))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=t2, suffix="ev1"),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
+        )
 
     # Even if invalidated_at were manually cleared in SQLite, timestamp check blocks late evidence
     with ctx.db.transaction() as conn:
@@ -544,7 +568,10 @@ def test_containment_task_blocked_when_evidence_changes_after_approval(tmp_path:
             (appr.approval_id,),
         )
     with pytest.raises(IntegrityViolationError, match="evidence .* added after approval"):
-        ctx.containment_tasks.create(_make_task(plan.plan_id, ts=t2, suffix="ev2"))
+        ctx.containment_tasks.create(
+            _make_task(plan.plan_id, ts=t2, suffix="ev2"),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
+        )
 
     # Also test adding a new source_document after a fresh approval
     t3 = "2026-12-04T12:10:00Z"
@@ -582,7 +609,10 @@ def test_containment_task_blocked_when_evidence_changes_after_approval(tmp_path:
         )
     )
     with pytest.raises(IntegrityViolationError, match="invalidated"):
-        ctx.containment_tasks.create(_make_task(plan_v2.plan_id, ts=t4, suffix="doc"))
+        ctx.containment_tasks.create(
+            _make_task(plan_v2.plan_id, ts=t4, suffix="doc"),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
+        )
 
 
 def test_containment_task_blocked_when_reusing_old_approval_after_new_plan_version(
@@ -633,9 +663,15 @@ def test_containment_task_blocked_when_reusing_old_approval_after_new_plan_versi
     assert reloaded_v1_appr is not None and reloaded_v1_appr.invalidated_at is not None
 
     with pytest.raises(IntegrityViolationError):
-        ctx.containment_tasks.create(_make_task(plan_v1.plan_id, ts=t2, suffix="v1"))
+        ctx.containment_tasks.create(
+            _make_task(plan_v1.plan_id, ts=t2, suffix="v1"),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
+        )
     with pytest.raises(IntegrityViolationError, match="no active approval"):
-        ctx.containment_tasks.create(_make_task(plan_v2.plan_id, ts=t2, suffix="v2"))
+        ctx.containment_tasks.create(
+            _make_task(plan_v2.plan_id, ts=t2, suffix="v2"),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
+        )
 
     # Even if invalidated_at on v1 were cleared directly in SQL, v1 is superseded by v2
     with ctx.db.transaction() as conn:
@@ -644,7 +680,10 @@ def test_containment_task_blocked_when_reusing_old_approval_after_new_plan_versi
             (appr_v1.approval_id,),
         )
     with pytest.raises(IntegrityViolationError, match="superseded"):
-        ctx.containment_tasks.create(_make_task(plan_v1.plan_id, ts=t2, suffix="v1-reused"))
+        ctx.containment_tasks.create(
+            _make_task(plan_v1.plan_id, ts=t2, suffix="v1-reused"),
+            verify_approver=lambda appr: appr.approver_id == "approver-demo",
+        )
 
 
 def test_containment_task_succeeds_with_valid_matching_human_approval(tmp_path: Path) -> None:
@@ -678,7 +717,10 @@ def test_containment_task_succeeds_with_valid_matching_human_approval(tmp_path: 
         reason="Verified batch match and quantity",
     )
 
-    task = ctx.containment_tasks.create(_make_task(plan.plan_id, ts=t3, suffix="ok"))
+    task = ctx.containment_tasks.create(
+        _make_task(plan.plan_id, ts=t3, suffix="ok"),
+        verify_approver=lambda appr: appr.approver_id == "human-approver-1",
+    )
     persisted = ctx.containment_tasks.get_by_id(task.task_id)
     assert persisted == task
 
@@ -722,7 +764,10 @@ def test_concurrent_invalidation_and_containment_task_creation_preserve_invarian
         worker_ctx = StorageContext(DatabaseManager(StorageConfig(db_path=db_file)))
         barrier.wait()
         try:
-            worker_ctx.containment_tasks.create(_make_task(plan.plan_id, ts=now, suffix="race"))
+            worker_ctx.containment_tasks.create(
+                _make_task(plan.plan_id, ts=now, suffix="race"),
+                verify_approver=lambda rec: rec.approver_id == "human-approver-1",
+            )
             task_created = True
         except IntegrityViolationError:
             task_created = False
