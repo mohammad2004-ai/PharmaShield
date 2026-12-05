@@ -42,9 +42,23 @@ jobs:
       - name: Run Ruff
         run: python -m ruff check .
 
-      - name: Bootstrap a fresh SQLite database
+      - name: Bootstrap a fresh SQLite database from isolated path
         env:
           PYTHONPATH: src
         run: |
           tmpdir="$(mktemp -d)"
-          PHARMASHIELD_DB_PATH="$tmpdir/pharmashield.db" python -m pharmashield.storage
+          PHARMASHIELD_DB_PATH="$tmpdir/pharmashield.db" python - <<'PY'
+          import os
+          from pathlib import Path
+          from pharmashield.config import StorageConfig
+          from pharmashield.storage import initialize_database
+
+          db_path = Path(os.environ["PHARMASHIELD_DB_PATH"])
+          context = initialize_database(StorageConfig(db_path=db_path))
+          health = context.db.verify_connection()
+          assert health.db_target == str(db_path)
+          assert health.foreign_keys_enabled
+          assert health.wal_verified
+          print(health.model_dump_json(indent=2))
+          print({"applied_migrations": [m.version for m in context.migrations.get_applied_migrations()]})
+          PY
