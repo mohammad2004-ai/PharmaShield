@@ -633,8 +633,11 @@ def test_evidence_snapshot_canonical_order_and_failure_when_unrebuildable(
         document_id="doc-a",
         record_type="receipt",
         original_payload_json={"b": 2, "a": 1},
-        normalized_payload_json={"lot": "L1"},
-        provenance_json={"row": 1},
+        normalized_payload_json={
+            "batch_id": "L1", "lot": "L1", "facility_id": "F1",
+            "quantity_text": "10", "unit": "boxes",
+        },
+        provenance_json={"source_label": "a.csv", "locator": "row:1"},
         created_at=now,
     )
     ev_2 = EvidenceRecord(
@@ -644,7 +647,7 @@ def test_evidence_snapshot_canonical_order_and_failure_when_unrebuildable(
         record_type="transfer",
         original_payload_json={"a": 1, "b": 2},
         normalized_payload_json={"lot": "L1"},
-        provenance_json={"row": 2},
+        provenance_json={"source_label": "b.csv", "locator": "row:2"},
         created_at=now,
     )
 
