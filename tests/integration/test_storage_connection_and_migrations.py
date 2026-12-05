@@ -27,6 +27,7 @@ EXPECTED_TABLES = {
     "tool_invocations",
     "schema_migrations",
     "audit_events",
+    "plan_verifications",
 }
 
 EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
@@ -112,6 +113,11 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "investigation_id", "plan_id", "plan_version", "evidence_snapshot_sha256",
         "target_refs_json", "result", "error_code", "previous_hash", "event_hash",
     ],
+    "plan_verifications": [
+        "sequence", "verification_id", "plan_id", "plan_sha256",
+        "evidence_snapshot_sha256", "verifier_version", "result",
+        "report_json", "report_sha256", "verified_at",
+    ],
 }
 
 EXPECTED_INDEXES = {
@@ -121,6 +127,7 @@ EXPECTED_INDEXES = {
     "idx_containment_tasks_plan",
     "idx_tool_invocations_investigation_started",
     "idx_audit_events_plan_sequence",
+    "idx_plan_verifications_plan_sequence",
 }
 
 
@@ -133,9 +140,9 @@ def test_create_database_from_scratch_with_wal_and_foreign_keys(tmp_path: Path) 
     report = runner.migrate()
 
     assert db_file.exists()
-    assert report.applied_versions == [1, 2]
+    assert report.applied_versions == [1, 2, 3]
     assert report.skipped_versions == []
-    assert report.current_version == 2
+    assert report.current_version == 3
 
     health = manager.verify_connection()
     assert health.foreign_keys_enabled is True
@@ -192,6 +199,7 @@ def test_all_tables_columns_indexes_and_unique_constraints_exist(tmp_path: Path)
         assert len(conn.execute("PRAGMA foreign_key_list(containment_tasks);").fetchall()) == 1
         assert len(conn.execute("PRAGMA foreign_key_list(tool_invocations);").fetchall()) == 1
         assert len(conn.execute("PRAGMA foreign_key_list(audit_events);").fetchall()) == 3
+        assert len(conn.execute("PRAGMA foreign_key_list(plan_verifications);").fetchall()) == 1
 
 
 def test_migrations_are_idempotent_and_record_metadata(tmp_path: Path) -> None:
@@ -200,22 +208,24 @@ def test_migrations_are_idempotent_and_record_metadata(tmp_path: Path) -> None:
     runner = MigrationRunner(manager)
 
     first = runner.migrate()
-    assert first.applied_versions == [1, 2]
+    assert first.applied_versions == [1, 2, 3]
     assert first.skipped_versions == []
 
     applied_before = runner.get_applied_migrations()
-    assert len(applied_before) == 2
+    assert len(applied_before) == 3
     assert applied_before[0].version == 1
     assert applied_before[0].description == "initial schema"
     assert applied_before[1].version == 2
     assert applied_before[1].description == "audit events"
+    assert applied_before[2].version == 3
+    assert applied_before[2].description == "plan verifications"
     assert applied_before[0].applied_at.endswith("Z")
 
     # Running migrate again must skip version 1 and never reapply it
     second = runner.migrate()
     assert second.applied_versions == []
-    assert second.skipped_versions == [1, 2]
-    assert second.current_version == 2
+    assert second.skipped_versions == [1, 2, 3]
+    assert second.current_version == 3
 
     applied_after = runner.get_applied_migrations()
     assert applied_after == applied_before
