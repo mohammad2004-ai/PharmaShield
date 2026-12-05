@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pydantic import ValidationError
 import pytest
 
 from pharmashield.domain import EvidenceRecord, SourceDocumentRecord, sha256_text
@@ -239,15 +238,15 @@ def test_wrong_batch_and_unconnected_nodes_do_not_create_a_path() -> None:
     assert result.potential_paths == []
 
 
-def test_source_document_hash_and_same_case_binding_are_required() -> None:
+def test_source_document_must_be_same_case_and_its_hash_is_bound_to_reference() -> None:
     record = _evidence(
-        "ev-hash-mismatch",
-        relationship_id="rel-hash",
+        "ev-cross-case",
+        relationship_id="rel-cross-case",
         relationship_type="TRANSFER",
         record_type="transfer",
     )
-    wrong_doc = _document().model_copy(update={"sha256": sha256_text("different-source")})
-    graph = build_trace_graph([record], [wrong_doc])
+    cross_case_doc = _document().model_copy(update={"case_id": "another-case"})
+    graph = build_trace_graph([record], [cross_case_doc])
     result = trace_batch(
         graph,
         batch_id="LOT-TRACE-01",
@@ -257,6 +256,19 @@ def test_source_document_hash_and_same_case_binding_are_required() -> None:
     assert result.status == "UNRESOLVED"
     assert graph.edges == []
     assert len(result.extraction_issues) == 1
+
+
+def test_accepted_trace_edge_carries_source_document_sha256() -> None:
+    document = _document()
+    record = _evidence(
+        "ev-source-hash",
+        relationship_id="rel-source-hash",
+        relationship_type="TRANSFER",
+        record_type="transfer",
+    )
+    graph = build_trace_graph([record], [document])
+    assert len(graph.edges) == 1
+    assert graph.edges[0].evidence_refs[0].content_sha256 == document.sha256
 
 
 def test_relationship_type_must_match_record_type_and_direction() -> None:
@@ -332,7 +344,6 @@ def test_cycles_are_not_traversed_and_depth_limit_is_reported() -> None:
     )
     assert result.confirmed_paths == []
     assert result.truncated is True
-
 
 def test_depth_limit_does_not_truncate_when_only_cycle_remains() -> None:
     graph = build_trace_graph(
