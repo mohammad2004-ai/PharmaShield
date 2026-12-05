@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +26,11 @@ from pharmashield.domain import (
     sha256_text,
     utc_now_iso,
 )
-from pharmashield.exceptions import IntegrityViolationError
+from pharmashield.exceptions import (
+    AuditIntegrityError,
+    AuditPersistenceError,
+    IntegrityViolationError,
+)
 from pharmashield.services import (
     ActorSource,
     ApprovalGateway,
@@ -328,3 +334,109 @@ def test_provenance_must_directly_support_batch_and_facility_in_same_row(
             verify_approver=_live_verifier,
         )
     assert ctx.containment_tasks.list_by_plan(new_plan.plan_id) == []
+
+
+
+def test_successful_task_has_transactional_sqlite_event_and_verified_jsonl(
+    tmp_path: Path,
+) -> None:
+    ctx, plan, now = _create_case_plan(tmp_path)
+    task = ctx.containment_tasks.create(
+        _task(plan.plan_id, now),
+        verify_approver=_live_verifier,
+    )
+
+    events = ctx.audit_logs.list_events()
+    assert len(events) == 1
+    event = events[0]
+    assert event.action == "CONTAINMENT_TASK_CREATED"
+    assert event.result == "SUCCESS"
+    assert event.actor_id == "test-executor"
+    assert event.plan_id == plan.plan_id
+    assert event.target_refs["task_id"] == task.task_id
+    assert event.target_refs["action_key"] == task.action_key
+    assert event.previous_hash == "0" * 64
+    assert event.event_hash == sha256_canonical_json(event.hash_payload())
+
+    audit_path = ctx.audit_logs.audit_path
+    assert audit_path.exists()
+    lines = audit_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0]) == event.json_payload()
+
+
+def test_audit_insert_failure_rolls_back_task_and_sqlite_event(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx, plan, now = _create_case_plan(tmp_path)
+
+    def fail_audit_insert(**_kwargs: Any) -> None:
+        raise AuditPersistenceError("simulated audit read-back failure")
+
+    monkeypatch.setattr(ctx.audit_logs, "append_containment_created", fail_audit_insert)
+    with pytest.raises(AuditPersistenceError, match="simulated audit read-back failure"):
+        ctx.containment_tasks.create(
+            _task(plan.plan_id, now),
+            verify_approver=_live_verifier,
+        )
+
+    assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
+    assert ctx.audit_logs.list_events() == []
+    assert not ctx.audit_logs.audit_path.exists()
+
+
+def test_outer_transaction_rollback_discards_task_and_audit_event(
+    tmp_path: Path,
+) -> None:
+    ctx, plan, now = _create_case_plan(tmp_path)
+
+    with pytest.raises(RuntimeError, match="force outer rollback"):
+        with ctx.db.transaction() as tx:
+            ctx.containment_tasks.create(
+                _task(plan.plan_id, now),
+                verify_approver=_live_verifier,
+                conn=tx,
+            )
+            raise RuntimeError("force outer rollback")
+
+    assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
+    assert ctx.audit_logs.list_events() == []
+    assert not ctx.audit_logs.audit_path.exists()
+
+
+def test_missing_jsonl_projection_is_recovered_from_sqlite_ledger(
+    tmp_path: Path,
+) -> None:
+    ctx, plan, now = _create_case_plan(tmp_path)
+    ctx.containment_tasks.create(
+        _task(plan.plan_id, now),
+        verify_approver=_live_verifier,
+    )
+    expected = ctx.audit_logs.audit_path.read_bytes()
+    ctx.audit_logs.audit_path.unlink()
+
+    assert ctx.audit_logs.sync_jsonl() == 1
+    assert ctx.audit_logs.audit_path.read_bytes() == expected
+
+
+def test_tampered_jsonl_projection_is_detected_and_not_overwritten(
+    tmp_path: Path,
+) -> None:
+    ctx, plan, now = _create_case_plan(tmp_path)
+    ctx.containment_tasks.create(
+        _task(plan.plan_id, now),
+        verify_approver=_live_verifier,
+    )
+    audit_path = ctx.audit_logs.audit_path
+    original = audit_path.read_bytes()
+    tampered = original.replace(
+        b'"actor_id":"test-executor"',
+        b'"actor_id":"untrusted-actor"',
+    )
+    assert tampered != original
+    audit_path.write_bytes(tampered)
+
+    with pytest.raises(AuditIntegrityError, match="diverges from SQLite"):
+        ctx.audit_logs.sync_jsonl()
+    assert audit_path.read_bytes() == tampered
