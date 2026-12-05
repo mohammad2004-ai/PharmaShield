@@ -26,6 +26,7 @@ EXPECTED_TABLES = {
     "containment_tasks",
     "tool_invocations",
     "schema_migrations",
+    "audit_events",
 }
 
 EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
@@ -106,6 +107,11 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "error_code",
     ],
     "schema_migrations": ["version", "applied_at", "description"],
+    "audit_events": [
+        "sequence", "event_id", "timestamp_utc", "actor_id", "action", "case_id",
+        "investigation_id", "plan_id", "plan_version", "evidence_snapshot_sha256",
+        "target_refs_json", "result", "error_code", "previous_hash", "event_hash",
+    ],
 }
 
 EXPECTED_INDEXES = {
@@ -126,9 +132,9 @@ def test_create_database_from_scratch_with_wal_and_foreign_keys(tmp_path: Path) 
     report = runner.migrate()
 
     assert db_file.exists()
-    assert report.applied_versions == [1]
+    assert report.applied_versions == [1, 2]
     assert report.skipped_versions == []
-    assert report.current_version == 1
+    assert report.current_version == 2
 
     health = manager.verify_connection()
     assert health.foreign_keys_enabled is True
@@ -184,6 +190,7 @@ def test_all_tables_columns_indexes_and_unique_constraints_exist(tmp_path: Path)
         assert len(conn.execute("PRAGMA foreign_key_list(approvals);").fetchall()) == 1
         assert len(conn.execute("PRAGMA foreign_key_list(containment_tasks);").fetchall()) == 1
         assert len(conn.execute("PRAGMA foreign_key_list(tool_invocations);").fetchall()) == 1
+        assert len(conn.execute("PRAGMA foreign_key_list(audit_events);").fetchall()) == 3
 
 
 def test_migrations_are_idempotent_and_record_metadata(tmp_path: Path) -> None:
@@ -192,20 +199,22 @@ def test_migrations_are_idempotent_and_record_metadata(tmp_path: Path) -> None:
     runner = MigrationRunner(manager)
 
     first = runner.migrate()
-    assert first.applied_versions == [1]
+    assert first.applied_versions == [1, 2]
     assert first.skipped_versions == []
 
     applied_before = runner.get_applied_migrations()
-    assert len(applied_before) == 1
+    assert len(applied_before) == 2
     assert applied_before[0].version == 1
     assert applied_before[0].description == "initial schema"
+    assert applied_before[1].version == 2
+    assert applied_before[1].description == "audit events"
     assert applied_before[0].applied_at.endswith("Z")
 
     # Running migrate again must skip version 1 and never reapply it
     second = runner.migrate()
     assert second.applied_versions == []
-    assert second.skipped_versions == [1]
-    assert second.current_version == 1
+    assert second.skipped_versions == [1, 2]
+    assert second.current_version == 2
 
     applied_after = runner.get_applied_migrations()
     assert applied_after == applied_before
