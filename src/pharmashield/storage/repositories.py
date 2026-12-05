@@ -17,6 +17,7 @@ from pharmashield.domain.models import (
     EvidenceRecord,
     InvestigationRecord,
     PlanRecord,
+    PlanVerificationRecord,
     SourceDocumentRecord,
     ToolInvocationRecord,
     compute_evidence_snapshot_sha256,
@@ -39,6 +40,7 @@ from pharmashield.exceptions import (
     StorageError,
 )
 from pharmashield.storage._approval_grant import consume_gateway_approval_grant
+from pharmashield.storage._verification_grant import consume_plan_verification_grant
 from pharmashield.storage.audit import AuditLogRepository
 from pharmashield.storage.connection import DatabaseManager
 from pharmashield.storage.migrations import MigrationRunner
@@ -792,7 +794,12 @@ class PlanRepository(BaseRepository):
         *,
         conn: sqlite3.Connection | None = None,
     ) -> PlanRecord:
-        """Persist a versioned response plan and invalidate prior-version approvals."""
+        """Persist a response plan; initial verification status may never be PASSED."""
+        if record.verification_status == PLAN_VERIFICATION_PASSED_STATUS:
+            raise IntegrityViolationError(
+                "A plan cannot be created as PASSED. Persist it as PENDING, then call "
+                "StorageContext.verification.verify_plan() to run deterministic checks."
+            )
         with self._db.transaction(conn) as tx:
             self._execute_write(
                 """
@@ -829,6 +836,153 @@ class PlanRepository(BaseRepository):
                 (utc_now_iso(), record.investigation_id, record.version),
             )
         return record
+
+    @staticmethod
+    def _verification_from_row(row: sqlite3.Row) -> PlanVerificationRecord:
+        return PlanVerificationRecord(
+            sequence=int(row["sequence"]),
+            verification_id=row["verification_id"],
+            plan_id=row["plan_id"],
+            plan_sha256=row["plan_sha256"],
+            evidence_snapshot_sha256=row["evidence_snapshot_sha256"],
+            verifier_version=row["verifier_version"],
+            result=row["result"],
+            report_json=row["report_json"],
+            report_sha256=row["report_sha256"],
+            verified_at=row["verified_at"],
+        )
+
+    def get_latest_verification_for_plan(
+        self,
+        plan_id: str,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> PlanVerificationRecord | None:
+        """Return the latest immutable deterministic verification attestation."""
+        return self._fetch_one(
+            """
+            SELECT sequence, verification_id, plan_id, plan_sha256,
+                   evidence_snapshot_sha256, verifier_version, result,
+                   report_json, report_sha256, verified_at
+            FROM plan_verifications
+            WHERE plan_id = ?
+            ORDER BY sequence DESC
+            LIMIT 1;
+            """,
+            (plan_id,),
+            self._verification_from_row,
+            conn=conn,
+        )
+
+    def has_current_passed_verification(
+        self,
+        plan: PlanRecord,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> bool:
+        """Require latest PASS attestation to bind the exact current plan/evidence hashes."""
+        latest = self.get_latest_verification_for_plan(plan.plan_id, conn=conn)
+        return bool(
+            plan.verification_status == PLAN_VERIFICATION_PASSED_STATUS
+            and latest is not None
+            and latest.result == PLAN_VERIFICATION_PASSED_STATUS
+            and latest.plan_sha256 == plan.plan_sha256
+            and latest.evidence_snapshot_sha256 == plan.evidence_snapshot_sha256
+        )
+
+    def record_verification(
+        self,
+        record: PlanVerificationRecord,
+        *,
+        verification_grant: object | None = None,
+        conn: sqlite3.Connection | None = None,
+    ) -> PlanVerificationRecord:
+        """Persist an immutable verification result using the sealed verifier capability."""
+        consume_plan_verification_grant(verification_grant, record)
+        with self._db.transaction(conn) as tx:
+            plan = self.get_by_id(record.plan_id, conn=tx)
+            if plan is None:
+                raise IntegrityViolationError(
+                    f"Cannot record verification: plan {record.plan_id!r} does not exist."
+                )
+            if (
+                plan.plan_sha256 != record.plan_sha256
+                or plan.evidence_snapshot_sha256 != record.evidence_snapshot_sha256
+            ):
+                raise IntegrityViolationError(
+                    "Verification attestation hashes do not match the current persisted plan."
+                )
+            latest_row = tx.execute(
+                "SELECT COALESCE(MAX(sequence), 0) AS max_sequence FROM plan_verifications;"
+            ).fetchone()
+            expected_sequence = int(latest_row["max_sequence"]) + 1
+            if record.sequence != expected_sequence:
+                raise IntegrityViolationError(
+                    f"Verification sequence mismatch: expected {expected_sequence}, "
+                    f"got {record.sequence}."
+                )
+
+            self._execute_write(
+                """
+                INSERT INTO plan_verifications (
+                    sequence, verification_id, plan_id, plan_sha256,
+                    evidence_snapshot_sha256, verifier_version, result,
+                    report_json, report_sha256, verified_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    record.sequence,
+                    record.verification_id,
+                    record.plan_id,
+                    record.plan_sha256,
+                    record.evidence_snapshot_sha256,
+                    record.verifier_version,
+                    record.result,
+                    record.report_json,
+                    record.report_sha256,
+                    record.verified_at,
+                ),
+                context=f"record plan verification {record.verification_id!r}",
+                conn=tx,
+            )
+
+            self._execute_write(
+                "UPDATE plans SET verification_status = ? WHERE plan_id = ?;",
+                (record.result, record.plan_id),
+                context=f"apply verification result to plan {record.plan_id!r}",
+                conn=tx,
+            )
+            if record.result != PLAN_VERIFICATION_PASSED_STATUS:
+                tx.execute(
+                    """
+                    UPDATE approvals
+                    SET invalidated_at = ?
+                    WHERE plan_id = ? AND invalidated_at IS NULL;
+                    """,
+                    (record.verified_at, record.plan_id),
+                )
+
+            row = tx.execute(
+                """
+                SELECT sequence, verification_id, plan_id, plan_sha256,
+                       evidence_snapshot_sha256, verifier_version, result,
+                       report_json, report_sha256, verified_at
+                FROM plan_verifications
+                WHERE verification_id = ?;
+                """,
+                (record.verification_id,),
+            ).fetchone()
+            if row is None:
+                raise IntegrityViolationError(
+                    "Plan verification record was not visible after transactional INSERT."
+                )
+            persisted = self._verification_from_row(row)
+            if persisted != record:
+                raise IntegrityViolationError(
+                    "Plan verification record read-back did not match inserted values."
+                )
+            return persisted
 
     def get_by_id(
         self,
@@ -921,6 +1075,11 @@ class PlanRepository(BaseRepository):
         if not verification_status.strip():
             raise DataValidationError("verification_status must be non-empty.")
         cleaned = verification_status.strip()
+        if cleaned == PLAN_VERIFICATION_PASSED_STATUS:
+            raise IntegrityViolationError(
+                "PASSED cannot be assigned directly. Use the trusted deterministic "
+                "PlanVerificationService to create a matching verification attestation."
+            )
         with self._db.transaction(conn) as tx:
             rowcount = self._execute_write(
                 """
@@ -1015,15 +1174,13 @@ class ApprovalRepository(BaseRepository):
                         f"(version {plan.version} < latest {int(max_row['max_version'])})."
                     )
 
-            if (
-                record.decision == ApprovalDecision.APPROVE
-                and plan.verification_status != PLAN_VERIFICATION_PASSED_STATUS
-            ):
-                raise IntegrityViolationError(
-                    f"Cannot record APPROVE for plan {plan.plan_id!r}: deterministic "
-                    f"verification_status is {plan.verification_status!r}, "
-                    f"expected {PLAN_VERIFICATION_PASSED_STATUS!r}."
-                )
+            if record.decision == ApprovalDecision.APPROVE:
+                if not PlanRepository(self._db).has_current_passed_verification(plan, conn=tx):
+                    raise IntegrityViolationError(
+                        f"Cannot record APPROVE for plan {plan.plan_id!r}: the latest "
+                        "deterministic verification attestation is missing, failed, or "
+                        "does not match the current plan/evidence hashes."
+                    )
 
             if (
                 not hmac.compare_digest(plan.plan_sha256, record.plan_sha256)
@@ -1229,11 +1386,10 @@ class ApprovalRepository(BaseRepository):
                     f"{exc}"
                 ) from exc
 
-            if plan.verification_status != PLAN_VERIFICATION_PASSED_STATUS:
+            if not PlanRepository(self._db).has_current_passed_verification(plan, conn=tx):
                 raise IntegrityViolationError(
-                    f"Cannot create containment task: plan {plan_id!r} has "
-                    f"verification_status={plan.verification_status!r}; "
-                    f"{PLAN_VERIFICATION_PASSED_STATUS!r} is required."
+                    f"Cannot create containment task: plan {plan_id!r} lacks a latest "
+                    "PASSED verification attestation matching the current plan/evidence hashes."
                 )
 
             computed_plan_sha = sha256_text(plan.plan_json)
