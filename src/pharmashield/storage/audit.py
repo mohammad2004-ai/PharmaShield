@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from pharmashield.domain.utils import (
     canonical_json_dumps,
@@ -115,6 +115,15 @@ class AuditEventRecord(BaseModel):
         return {**self.hash_payload(), "event_hash": self.event_hash}
 
 
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key {key!r}")
+        result[key] = value
+    return result
+
+
 class AuditLogRepository:
     """SQLite source-of-truth ledger with a verifiable JSONL projection."""
 
@@ -159,7 +168,7 @@ class AuditLogRepository:
         ).fetchall()
         try:
             return [self._from_row(row) for row in rows]
-        except (DataValidationError, ValueError, TypeError, KeyError) as exc:
+        except (DataValidationError, ValidationError, ValueError, TypeError, KeyError) as exc:
             raise AuditIntegrityError(f"Persisted audit event cannot be validated: {exc}") from exc
 
     @staticmethod
@@ -274,7 +283,9 @@ class AuditLogRepository:
         reordered, or divergent existing event is treated as tampering and is never replaced.
         """
         events = self.list_events()
-        expected_lines = "".join(canonical_json_dumps(event.json_payload()) + "\n" for event in events)
+        expected_lines = "".join(
+            canonical_json_dumps(event.json_payload()) + "\n" for event in events
+        )
         expected_bytes = expected_lines.encode("utf-8")
 
         try:
@@ -290,7 +301,7 @@ class AuditLogRepository:
                 existing_lines = existing.decode("utf-8").splitlines()
                 existing_events: list[dict[str, Any]] = []
                 for index, line in enumerate(existing_lines, start=1):
-                    parsed = json.loads(line)
+                    parsed = json.loads(line, object_pairs_hook=_reject_duplicate_json_keys)
                     if not isinstance(parsed, dict):
                         raise ValueError(f"line {index} is not a JSON object")
                     existing_events.append(parsed)
@@ -337,7 +348,12 @@ class AuditLogRepository:
                     except OSError:
                         pass
 
-        final_bytes = self.audit_path.read_bytes() if self.audit_path.exists() else b""
+        try:
+            final_bytes = self.audit_path.read_bytes() if self.audit_path.exists() else b""
+        except OSError as exc:
+            raise AuditPersistenceError(
+                f"Final JSONL audit read-back failed: {exc}"
+            ) from exc
         if final_bytes != expected_bytes:
             raise AuditPersistenceError("Final JSONL audit projection verification failed.")
         return len(events)
