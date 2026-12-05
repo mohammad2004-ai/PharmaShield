@@ -671,7 +671,8 @@ def verify_containment_action_evidence(
         evidence = evidence_by_id.get(reference.evidence_id)
         if evidence is None:
             raise DataValidationError(
-                f"Evidence reference {reference.evidence_id!r} does not resolve to a persisted record."
+                f"Evidence reference {reference.evidence_id!r} does not resolve "
+                "to a persisted record."
             )
         if evidence.case_id != cleaned_case_id:
             raise DataValidationError(
@@ -730,7 +731,8 @@ def verify_containment_action_evidence(
         )
         if not isinstance(normalized, dict):
             raise DataValidationError(
-                f"Evidence reference {reference.evidence_id!r} normalized payload must be an object."
+                f"Evidence reference {reference.evidence_id!r} normalized payload "
+                "must be an object."
             )
 
         # "lot" is the current normalizer's established field; "batch_id" is the
