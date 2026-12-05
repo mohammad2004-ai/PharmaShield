@@ -50,7 +50,17 @@ ToolStatus: STARTED, SUCCEEDED, FAILED, TIMED_OUT.
 ## Pydantic contract minimums
 - **EvidenceReference:** evidence_id, document_id?, record_type, source_label, locator (page/sheet/row/URL), content_sha256, excerpt?.
 - **EvidenceFinding:** finding_id, subject_type/id, predicate, object_value, status, reason, evidence_refs[], confidence? (signal only; never overrides policy).
-- **ImpactLine:** batch_id, facility_id, confirmed_quantity?, potential_quantity?, unknown_quantity, unit, evidence_refs[].
+- **ImpactContribution:** contribution_id, batch_id, facility_id, status, quantity_text/unit (both present or both NULL), evidence_refs[].
+- **ImpactLine:** batch_id, facility_id, exact unit partition, confirmed_quantity_text?, potential_quantity_text?, unknown_quantity flag, unknown contribution count, evidence_refs[], unknown_evidence_refs[].
+- **ImpactAssessment:** calculator_version, input SHA-256, assessment SHA-256, contribution count, and deterministic impact lines.
+
+### Deterministic impact calculation
+- `calculate_impact` consumes typed contributions emitted by deterministic trace/reconciliation; SAG retrieval and LLM output are not accepted as proof or as authoritative quantity calculations.
+- Only a known quantity with status `CONFIRMED` contributes to the confirmed total; only a known quantity with status `POTENTIAL` contributes to the potential total.
+- `CONFLICTING`, `MISSING`, `UNRESOLVED`, and any contribution with an unknown quantity remain in the unknown bucket and are never added numerically.
+- Aggregation partitions by exact batch, facility, and unit. No unit conversion or cross-unit sum is attempted.
+- A known numeric zero remains `"0"`; an unknown amount remains `null`, not zero. Evidence references are retained for every output line and separately for unknown contributions.
+- The assessment stores canonical SHA-256 fingerprints of its ordered input and result. This calculator does not establish trace relationships; its contribution inputs must come from the deterministic trace stage.
 - **ResponseAction:** action_id, action_type (HOLD_TASK/QUARANTINE_TASK/NOTIFICATION_DRAFT/REQUEST_EVIDENCE), target IDs?, quantity/unit?, rationale, evidence_refs[].
 - **ApprovalRequest:** approval_id, plan_id, plan_sha256, evidence_snapshot_sha256, approver_id, decision, reason?.
 

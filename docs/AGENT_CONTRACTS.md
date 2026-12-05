@@ -31,7 +31,7 @@ All inputs/outputs are Pydantic validated; record invocation hashes and status.
 - lookup_records: exact SQLite lookup.
 - trace_batch: explicit-edge path traversal.
 - reconcile_findings: deterministic classification.
-- calculate_impact: deterministic quantities.
+- calculate_impact: pure deterministic aggregation of typed, evidence-linked ImpactContribution objects from trace/reconciliation; never accepts LLM-generated quantities and never upgrades evidence certainty.
 - build_response_plan: deterministic action objects + optional LLM wording.
 - verify_response_plan: policy/provenance/quantity/hash checks.
 - request_human_decision: pause for approval.

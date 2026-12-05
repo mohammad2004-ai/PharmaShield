@@ -7,6 +7,13 @@ from pharmashield.domain.enums import (
     TaskStatus,
     ToolStatus,
 )
+from pharmashield.domain.impact import (
+    IMPACT_CALCULATOR_VERSION,
+    ImpactAssessment,
+    ImpactContribution,
+    ImpactLine,
+    calculate_impact,
+)
 from pharmashield.domain.models import (
     EXECUTABLE_CONTAINMENT_ACTION_TYPES,
     PLAN_VERIFICATION_PASSED_STATUS,
@@ -56,6 +63,10 @@ __all__ = [
     "EvidenceRecord",
     "EvidenceReference",
     "EvidenceStatus",
+    "IMPACT_CALCULATOR_VERSION",
+    "ImpactAssessment",
+    "ImpactContribution",
+    "ImpactLine",
     "InvestigationRecord",
     "PLAN_VERIFICATION_PASSED_STATUS",
     "PlanContainmentAction",
@@ -67,6 +78,7 @@ __all__ = [
     "TaskStatus",
     "ToolInvocationRecord",
     "ToolStatus",
+    "calculate_impact",
     "canonical_json_dumps",
     "compute_evidence_snapshot_sha256",
     "extract_containment_actions_from_plan",
