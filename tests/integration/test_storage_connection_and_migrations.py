@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import platform
 import sqlite3
 from pathlib import Path
 
 import pytest
 
-from pharmashield.config import StorageConfig
-from pharmashield.exceptions import MigrationError
+from pharmashield.config import AppSettings, StorageConfig
+from pharmashield.exceptions import DatabaseConfigurationError, MigrationError
+from pharmashield.storage.__main__ import main as storage_cli_main
 from pharmashield.storage import (
     DEFAULT_MIGRATIONS_DIR,
     DatabaseManager,
@@ -328,3 +330,47 @@ def test_sqlite_check_constraints_reject_invalid_quantities_and_statuses(tmp_pat
                 "VALUES ('c_bad', 'Invalid', NULL, 'NOT_A_REAL_STATUS', "
                 "'2026-12-04T10:00:00Z', '2026-12-04T10:00:00Z');"
             )
+
+
+
+def test_in_memory_database_is_rejected_until_shared_connection_support_exists() -> None:
+    with pytest.raises(DatabaseConfigurationError, match=":memory:.*unsupported"):
+        StorageConfig(db_path=Path(":memory:"))
+
+
+def test_app_settings_derive_audit_path_for_custom_database() -> None:
+    database_path = Path("tmp/runtime/custom.db")
+    settings = AppSettings.from_env(
+        {
+            "PHARMASHIELD_DB_PATH": str(database_path),
+            "PHARMASHIELD_BUSY_TIMEOUT_MS": "4321",
+        }
+    )
+
+    expected_audit_path = database_path.with_name(f"{database_path.name}.audit.jsonl")
+    assert settings.storage.db_path == database_path
+    assert settings.storage.audit_path is None
+    assert settings.storage.resolved_audit_path() == expected_audit_path
+    assert settings.audit_path == expected_audit_path
+
+
+def test_storage_cli_uses_environment_database_and_audit_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database_path = tmp_path / "configured" / "pharmashield.db"
+    audit_path = tmp_path / "configured" / "audit" / "events.jsonl"
+    monkeypatch.setenv("PHARMASHIELD_DB_PATH", str(database_path))
+    monkeypatch.setenv("PHARMASHIELD_AUDIT_PATH", str(audit_path))
+    monkeypatch.setenv("PHARMASHIELD_BUSY_TIMEOUT_MS", "4321")
+
+    storage_cli_main()
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["db_target"] == str(database_path)
+    assert payload["audit_path"] == str(audit_path)
+    assert payload["busy_timeout_ms"] == 4321
+    assert payload["applied_migrations"] == [1, 2, 3]
+    assert database_path.exists()
+    assert audit_path.exists()

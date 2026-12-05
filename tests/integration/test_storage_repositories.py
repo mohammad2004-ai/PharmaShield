@@ -164,7 +164,7 @@ def _seed_case_investigation_plan(
             }
         ]
     }
-    plan = _create_test_plan(ctx,
+    plan = _create_test_plan(ctx, 
         PlanRecord(
             plan_id=plan_id,
             investigation_id=inv.investigation_id,
@@ -322,7 +322,7 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
             },
         ]
     }
-    plan = _create_test_plan(ctx,
+    plan = _create_test_plan(ctx, 
         PlanRecord(
             plan_id="plan-synth-01",
             investigation_id=inv.investigation_id,
@@ -537,7 +537,7 @@ def test_foreign_keys_block_nonexistent_references_and_cross_case_links(tmp_path
 
     # Non-existent investigation_id on plans & tool_invocations
     with pytest.raises(IntegrityViolationError):
-        _create_test_plan(ctx,
+        _create_test_plan(ctx, 
             PlanRecord(
                 plan_id="plan-orphan",
                 investigation_id="nonexistent-inv",
@@ -665,7 +665,7 @@ def test_unique_constraints_and_approval_hash_binding(tmp_path: Path) -> None:
 
     # Duplicate (investigation_id, version) on plans
     with pytest.raises(DuplicateRecordError):
-        _create_test_plan(ctx,
+        _create_test_plan(ctx, 
             PlanRecord(
                 plan_id="plan-dup-version",
                 investigation_id=inv.investigation_id,

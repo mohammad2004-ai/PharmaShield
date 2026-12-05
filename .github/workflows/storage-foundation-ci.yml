@@ -43,23 +43,28 @@ jobs:
       - name: Run Ruff
         run: python -m ruff check .
 
-      - name: Bootstrap a fresh SQLite database from isolated path
+      - name: Bootstrap database through the real environment-driven CLI
         env:
           PYTHONPATH: src
         run: |
+          set -euo pipefail
           tmpdir="$(mktemp -d)"
-          PHARMASHIELD_DB_PATH="$tmpdir/pharmashield.db" python - <<'PY'
-          import os
+          PHARMASHIELD_DB_PATH="$tmpdir/pharmashield.db" \
+          PHARMASHIELD_AUDIT_PATH="$tmpdir/audit/events.jsonl" \
+            python -m pharmashield.storage > "$tmpdir/health.json"
+          python - "$tmpdir" <<'PY'
+          import json
+          import sys
           from pathlib import Path
-          from pharmashield.config import StorageConfig
-          from pharmashield.storage import initialize_database
 
-          db_path = Path(os.environ["PHARMASHIELD_DB_PATH"])
-          context = initialize_database(StorageConfig(db_path=db_path))
-          health = context.db.verify_connection()
-          assert health.db_target == str(db_path)
-          assert health.foreign_keys_enabled
-          assert health.wal_verified
-          print(health.model_dump_json(indent=2))
-          print({"applied_migrations": [m.version for m in context.migrations.get_applied_migrations()]})
+          tmpdir = Path(sys.argv[1])
+          payload = json.loads((tmpdir / "health.json").read_text(encoding="utf-8"))
+          assert payload["db_target"] == str(tmpdir / "pharmashield.db")
+          assert payload["audit_path"] == str(tmpdir / "audit/events.jsonl")
+          assert payload["foreign_keys_enabled"] is True
+          assert payload["wal_verified"] is True
+          assert payload["applied_migrations"] == [1, 2, 3]
+          assert (tmpdir / "pharmashield.db").exists()
+          assert (tmpdir / "audit/events.jsonl").exists()
+          print(json.dumps(payload, indent=2))
           PY

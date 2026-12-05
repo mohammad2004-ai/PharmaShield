@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import json
 
+from pharmashield.config import AppSettings
 from pharmashield.storage.repositories import initialize_database
 
 
 def main() -> None:
-    """Initialize the operational database, apply migrations, and print health JSON."""
-    context = initialize_database()
+    """Initialize storage using environment settings and print a health summary."""
+    settings = AppSettings.from_env()
+    context = initialize_database(settings.storage)
     health = context.db.verify_connection()
     migrations = context.migrations.get_applied_migrations()
     payload = {
         "db_target": health.db_target,
+        "audit_path": str(settings.storage.resolved_audit_path()),
         "journal_mode": health.journal_mode,
         "wal_verified": health.wal_verified,
         "foreign_keys_enabled": health.foreign_keys_enabled,

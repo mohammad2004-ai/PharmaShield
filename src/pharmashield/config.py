@@ -37,10 +37,18 @@ class StorageConfig(BaseModel):
     @classmethod
     def _coerce_db_path(cls, value: object) -> Path:
         if isinstance(value, Path):
-            return value
-        if isinstance(value, str) and value.strip():
-            return Path(value.strip())
-        raise DatabaseConfigurationError("db_path must be a non-empty path or ':memory:'.")
+            path = value
+        elif isinstance(value, str) and value.strip():
+            path = Path(value.strip())
+        else:
+            raise DatabaseConfigurationError("db_path must be a non-empty file-backed path.")
+
+        if str(path) == ":memory:":
+            raise DatabaseConfigurationError(
+                "SQLite ':memory:' is unsupported because PharmaShield opens independent "
+                "connections. Use a temporary file-backed database for tests."
+            )
+        return path
 
     @field_validator("audit_path", mode="before")
     @classmethod
@@ -104,17 +112,24 @@ class AppSettings(BaseModel):
 
         require_wal_raw = source.get("PHARMASHIELD_REQUIRE_WAL", "true").strip().lower()
         require_wal = require_wal_raw in {"1", "true", "yes", "on"}
-        audit_path = Path(source.get("PHARMASHIELD_AUDIT_PATH", str(DEFAULT_AUDIT_PATH)))
+
+        audit_raw = source.get("PHARMASHIELD_AUDIT_PATH")
+        if audit_raw is not None and not audit_raw.strip():
+            raise DatabaseConfigurationError(
+                "PHARMASHIELD_AUDIT_PATH must be a non-empty path when provided."
+            )
+        explicit_audit_path = Path(audit_raw) if audit_raw is not None else None
+        storage = StorageConfig(
+            db_path=Path(db_raw),
+            busy_timeout_ms=busy_timeout_ms,
+            require_wal=require_wal,
+            audit_path=explicit_audit_path,
+        )
 
         return cls(
             env=source.get("PHARMASHIELD_ENV", "development"),
-            storage=StorageConfig(
-                db_path=Path(db_raw),
-                busy_timeout_ms=busy_timeout_ms,
-                require_wal=require_wal,
-                audit_path=audit_path,
-            ),
-            audit_path=audit_path,
+            storage=storage,
+            audit_path=storage.resolved_audit_path(),
         )
 
 
