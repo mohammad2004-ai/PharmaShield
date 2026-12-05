@@ -45,3 +45,11 @@ class IntegrityViolationError(StorageError):
 
 class ApprovalAuthorizationError(IntegrityViolationError):
     """Raised when an approval or execution lacks trusted authorization or gateway proof."""
+
+
+class AuditPersistenceError(StorageError):
+    """Raised when an audit event or its JSONL projection cannot be persisted/read back."""
+
+
+class AuditIntegrityError(IntegrityViolationError):
+    """Raised when the persisted audit ledger or JSONL projection is malformed or tampered."""
