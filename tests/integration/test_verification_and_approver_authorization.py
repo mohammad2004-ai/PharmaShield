@@ -204,7 +204,7 @@ def _make_plan(
         ],
         "version": version,
     }
-    return _create_test_plan(ctx, 
+    return _create_test_plan(ctx,
         PlanRecord(
             plan_id=plan_id,
             investigation_id=inv_id,
