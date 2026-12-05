@@ -31,6 +31,7 @@ from pharmashield.domain.utils import (
 )
 from pharmashield.exceptions import (
     ApprovalAuthorizationError,
+    AuditPersistenceError,
     DataValidationError,
     DuplicateRecordError,
     IntegrityViolationError,
@@ -38,6 +39,7 @@ from pharmashield.exceptions import (
     StorageError,
 )
 from pharmashield.storage._approval_grant import consume_gateway_approval_grant
+from pharmashield.storage.audit import AuditLogRepository
 from pharmashield.storage.connection import DatabaseManager
 from pharmashield.storage.migrations import MigrationRunner
 
@@ -1440,6 +1442,15 @@ class ApprovalRepository(BaseRepository):
 class ContainmentTaskRepository(BaseRepository):
     """Persistence operations for `containment_tasks`."""
 
+    def __init__(
+        self,
+        db_manager: DatabaseManager,
+        audit_logs: AuditLogRepository,
+    ) -> None:
+        super().__init__(db_manager)
+        self._audit_logs = audit_logs
+
+
     @staticmethod
     def _from_row(row: sqlite3.Row) -> ContainmentTaskRecord:
         return ContainmentTaskRecord(
@@ -1462,9 +1473,16 @@ class ContainmentTaskRepository(BaseRepository):
         verify_approver: LiveApproverVerifier | None = None,
         conn: sqlite3.Connection | None = None,
     ) -> ContainmentTaskRecord:
-        """Persist a local containment task after PASSED plan, APPROVE, and live actor check."""
+        """Persist task + immutable audit event atomically, then verify the JSONL projection.
+
+        When a caller supplies an outer transaction, JSONL synchronization is deferred
+        until the caller commits; task and audit row participate in that outer transaction.
+        """
         checker = _resolve_live_approver_checker(verify_approver)
         approvals = ApprovalRepository(self._db)
+        owns_transaction = conn is None
+        persisted_task: ContainmentTaskRecord | None = None
+
         with self._db.transaction(conn) as tx:
             approvals.verify_execution_approval(
                 record.plan_id,
@@ -1472,6 +1490,13 @@ class ContainmentTaskRepository(BaseRepository):
                 task=record,
                 conn=tx,
             )
+            existing = self.get_by_action_key(record.action_key, conn=tx)
+            if existing is not None:
+                raise IntegrityViolationError(
+                    f"Containment action {record.action_key!r} already has task "
+                    f"{existing.task_id!r}; idempotent replay must use the original task record."
+                )
+
             self._execute_write(
                 """
                 INSERT INTO containment_tasks (
@@ -1495,7 +1520,52 @@ class ContainmentTaskRepository(BaseRepository):
                 context=f"create containment_task {record.task_id!r}",
                 conn=tx,
             )
-        return record
+
+            persisted_task = self.get_by_id(record.task_id, conn=tx)
+            if persisted_task is None or persisted_task != record:
+                raise AuditPersistenceError(
+                    "Containment task INSERT was not verified by transactional read-back."
+                )
+
+            context_row = tx.execute(
+                """
+                SELECT p.version, p.evidence_snapshot_sha256,
+                       i.case_id, i.investigation_id
+                FROM plans AS p
+                INNER JOIN investigations AS i
+                    ON i.investigation_id = p.investigation_id
+                WHERE p.plan_id = ?;
+                """,
+                (record.plan_id,),
+            ).fetchone()
+            if context_row is None:
+                raise IntegrityViolationError(
+                    f"Cannot audit containment task {record.task_id!r}: plan context is missing."
+                )
+
+            self._audit_logs.append_containment_created(
+                conn=tx,
+                task=persisted_task,
+                case_id=str(context_row["case_id"]),
+                investigation_id=str(context_row["investigation_id"]),
+                plan_version=int(context_row["version"]),
+                evidence_snapshot_sha256=str(context_row["evidence_snapshot_sha256"]),
+            )
+
+        assert persisted_task is not None
+        if owns_transaction:
+            # Failure here does not undo the already-committed task + SQLite audit row.
+            # It raises to the caller, and the projection can be rebuilt from the ledger.
+            self._audit_logs.sync_jsonl()
+            events = self._audit_logs.list_events()
+            if not any(
+                event.target_refs.get("task_id") == persisted_task.task_id
+                for event in events
+            ):
+                raise AuditPersistenceError(
+                    "The corresponding audit event was absent during final verification."
+                )
+        return persisted_task
 
     def get_by_id(
         self,
@@ -1715,18 +1785,22 @@ class StorageContext:
     def __init__(self, db_manager: DatabaseManager) -> None:
         self.db = db_manager
         self.migrations = MigrationRunner(db_manager)
+        self.audit_logs = AuditLogRepository(
+            db_manager, db_manager.config.resolved_audit_path()
+        )
         self.cases = CaseRepository(db_manager)
         self.source_documents = SourceDocumentRepository(db_manager)
         self.evidence_records = EvidenceRecordRepository(db_manager)
         self.investigations = InvestigationRepository(db_manager)
         self.plans = PlanRepository(db_manager)
         self.approvals = ApprovalRepository(db_manager)
-        self.containment_tasks = ContainmentTaskRepository(db_manager)
+        self.containment_tasks = ContainmentTaskRepository(db_manager, self.audit_logs)
         self.tool_invocations = ToolInvocationRepository(db_manager)
 
     def initialize(self) -> None:
         """Apply all pending migrations to ensure the operational DB is ready."""
         self.migrations.migrate()
+        self.audit_logs.sync_jsonl()
 
 
 def initialize_database(config: StorageConfig | None = None) -> StorageContext:
