@@ -14,13 +14,13 @@ from pharmashield.storage import initialize_database
 
 def test_relationship_csv_can_be_ingested_persisted_and_traced(tmp_path: Path) -> None:
     content = (
-        "relationship_id,relationship_type,batch_id,from_node_type,from_node_id,"
-        "to_node_type,to_node_id,status,quantity_text,unit\n"
-        "rel-r,RECEIPT,LOT-VERTICAL-01,SUPPLIER,SUP-VERTICAL,FACILITY,WH-VERTICAL,"
-        "CONFIRMED,20,boxes\n"
-        "rel-t,TRANSFER,LOT-VERTICAL-01,FACILITY,WH-VERTICAL,FACILITY,PH-VERTICAL,"
-        "CONFIRMED,12,boxes\n"
-    ).encode("utf-8")
+        b"relationship_id,relationship_type,batch_id,from_node_type,from_node_id,"
+        b"to_node_type,to_node_id,status,quantity_text,unit\n"
+        b"rel-r,RECEIPT,LOT-VERTICAL-01,SUPPLIER,SUP-VERTICAL,FACILITY,WH-VERTICAL,"
+        b"CONFIRMED,20,boxes\n"
+        b"rel-t,TRANSFER,LOT-VERTICAL-01,FACILITY,WH-VERTICAL,FACILITY,PH-VERTICAL,"
+        b"CONFIRMED,12,boxes\n"
+    )
 
     context = initialize_database(StorageConfig(db_path=tmp_path / "csv-trace.db"))
     now = utc_now_iso()

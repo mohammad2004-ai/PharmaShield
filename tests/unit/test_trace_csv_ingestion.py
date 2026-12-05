@@ -111,10 +111,10 @@ def test_parser_rejects_invalid_endpoint_direction_and_partial_quantity() -> Non
         parse_relationship_csv(content, document=document, case_id=document.case_id)
 
     partial_quantity = (
-        "relationship_id,relationship_type,batch_id,from_node_type,from_node_id,"
-        "to_node_type,to_node_id,status,quantity_text,unit\n"
-        "rel-x,TRANSFER,B1,FACILITY,W,FACILITY,P,CONFIRMED,3,\n"
-    ).encode("utf-8")
+        b"relationship_id,relationship_type,batch_id,from_node_type,from_node_id,"
+        b"to_node_type,to_node_id,status,quantity_text,unit\n"
+        b"rel-x,TRANSFER,B1,FACILITY,W,FACILITY,P,CONFIRMED,3,\n"
+    )
     partial_document = _document(partial_quantity)
     with pytest.raises(DataValidationError, match="Quantity and unit are inseparable"):
         parse_relationship_csv(
