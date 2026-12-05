@@ -301,7 +301,7 @@ def test_sqlite_check_constraints_reject_invalid_quantities_and_statuses(tmp_pat
         conn.execute(
             "INSERT INTO plans (plan_id, investigation_id, version, plan_json, "
             "evidence_snapshot_sha256, plan_sha256, verification_status, created_at) "
-            "VALUES ('p1', 'inv1', 1, '{}', ?, ?, 'PASSED', '2026-12-04T10:00:00Z');",
+            "VALUES ('p1', 'inv1', 1, '{}', ?, ?, 'PENDING', '2026-12-04T10:00:00Z');",
             ("a" * 64, "b" * 64),
         )
 
