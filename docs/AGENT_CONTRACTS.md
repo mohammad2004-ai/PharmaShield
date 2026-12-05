@@ -34,7 +34,11 @@ All inputs/outputs are Pydantic validated; record invocation hashes and status.
 - build_trace_graph: extract only supported explicit normalized relationships from persisted same-case source-backed evidence rows; reject malformed or mismatched provenance.
 - trace_batch: run bounded cycle-safe graph traversal by exact batch and typed source/target nodes; return confirmed and potential paths separately plus conflicts, unresolved edges, and extraction issues.
 - reconcile_findings: deterministic classification.
-- calculate_impact: pure deterministic aggregation of typed, evidence-linked ImpactContribution objects from trace/reconciliation; never accepts LLM-generated quantities and never upgrades evidence certainty.
+- parse_inventory_balance_csv: strict all-or-nothing UTF-8 CSV adapter; verify the exact source-document SHA-256 and preserve same-case document/row provenance.
+- InventoryReconciliationService: read-only case-scoped service loading persisted evidence and documents through repositories.
+- reconcile_inventory_balances: choose the latest timestamped on-hand observation per exact batch/facility; link it to an explicit supplier-to-facility trace path; preserve same-time conflicts, unknowns, and potential paths without summing receipt/transfer quantities.
+- calculate_impact: pure deterministic aggregation of typed, evidence-linked ImpactContribution objects emitted by inventory reconciliation; never accepts LLM-generated quantities and never upgrades evidence certainty.
+- PlanVerificationService schema v2: reload live case evidence, rerun inventory reconciliation and impact arithmetic, compare all impact fingerprints, and require each executable containment quantity/unit to match one confirmed balance.
 - build_response_plan: deterministic action objects + optional LLM wording.
 - verify_response_plan: policy/provenance/quantity/hash checks.
 - request_human_decision: pause for approval.

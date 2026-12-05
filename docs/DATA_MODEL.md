@@ -54,6 +54,20 @@ ToolStatus: STARTED, SUCCEEDED, FAILED, TIMED_OUT.
 - **ImpactLine:** batch_id, facility_id, exact unit partition, confirmed_quantity_text?, potential_quantity_text?, unknown_quantity flag, unknown contribution count, evidence_refs[], unknown_evidence_refs[].
 - **ImpactAssessment:** calculator_version, input SHA-256, assessment SHA-256, contribution count, and deterministic impact lines.
 
+### Canonical inventory-balance CSV ingestion
+
+The inventory adapter accepts UTF-8 CSV with exactly these columns: balance_id, batch_id, facility_id, observed_at, status, quantity_text, unit. The source document SHA-256 is verified before parsing. The parser is all-or-nothing and records each row as a same-case inventory_balance EvidenceRecord with the original row, normalized UTC observation time, exact source filename, and row locator. Quantity and unit may both be blank to represent an unknown amount; a partial pair is rejected.
+
+Inventory balances represent point-in-time on-hand observations only. For each exact batch/facility pair, reconciliation selects the latest observation time. Equally recent quantity/unit disagreement, conflicting duplicate balance IDs, missing/unresolved status, or absent source-to-facility trace support never becomes a confirmed quantity. Older snapshots are superseded, not added. Receipt, transfer, and distribution quantities are never interpreted as current inventory and are never summed into stock-on-hand.
+
+A balance is linked to trace evidence only when the same batch has an explicit source-backed path from a SUPPLIER node to the target FACILITY. Confirmed and potential paths remain separate; a potential path produces only potential impact. Reconciled impact contributions carry both inventory-row and trace-path EvidenceReferences. Conflicts, unknown values, and unsupported paths remain unknown.
+
+### Impact-bound plan schema
+
+New containment plans use schema_version 2 and an impact_binding object containing reconciliation_version, reconciliation_sha256, evidence_snapshot_sha256, calculator_version, impact_input_sha256, and impact_assessment_sha256. Producers should create it with PlanImpactBinding.from_assessment rather than hand-copying individual hashes. These are fingerprints only, not trusted caller-supplied results. PlanVerificationService independently reloads the case evidence, reruns inventory reconciliation and deterministic impact calculation, checks every fingerprint, and requires each HOLD/QUARANTINE action quantity/unit to exactly match one confirmed reconciled balance while retaining all corresponding inventory and trace references.
+
+Schema version 1 remains readable for compatibility with existing historical tests/data. It does not provide inventory-impact recomputation and must not be used for new containment plans. New application-generated plans must emit schema version 2. The version 2 verifier fails closed when inventory records are missing or malformed, impact fingerprints differ, trace support is not confirmed, or an action quantity does not match the live confirmed balance.
+
 ### Canonical relationship CSV ingestion
 
 The first deterministic import adapter accepts UTF-8 CSV with these required headers: relationship_id, relationship_type, batch_id, from_node_type, from_node_id, to_node_type, to_node_id, status. The optional quantity_text and unit columns must appear together. Unknown columns, duplicate headers, malformed rows, unsupported relationship types/statuses, invalid endpoint direction, partial quantity/unit pairs, and cross-case metadata are rejected.

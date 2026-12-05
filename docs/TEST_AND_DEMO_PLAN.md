@@ -6,7 +6,7 @@
 Identifier normalization; evidence classification; explicit-edge traversal; duplicate/impossible movement detection; quantity/unit arithmetic; canonical hashing; approval invalidation; idempotency; audit chain verification.
 
 ### Integration
-PDF/CSV/XLSX parsing with provenance; SAG retrieval and SQLite fallback; SQLite migrations/repositories; LangGraph pause/resume; approval-to-executor transaction; audit read-back.
+PDF/CSV/XLSX parsing with provenance; SHA-verified relationship and inventory-balance CSV ingestion; latest-snapshot reconciliation; confirmed/potential/unknown impact; plan-verifier live recomputation; SQLite migrations/repositories; SAG retrieval and SQLite fallback; LangGraph pause/resume; approval-to-executor transaction; audit read-back.
 
 ### Acceptance
 Golden recall scenario; missing receipt; conflicting batch ID; fuzzy-only potential match; unknown quantity; reject; request-more-evidence; approved plan creates one local task; changed evidence invalidates approval; repeated execution does not duplicate; SAG outage activates labelled fallback.

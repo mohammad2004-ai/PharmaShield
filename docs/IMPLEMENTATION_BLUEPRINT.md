@@ -42,7 +42,7 @@ docs/ artifacts/
 ## 5. Build sequence and exit criteria
 A. **Foundation:** package, settings, Pydantic models/enums, SQLite migrations/repositories, stable IDs, UTC timestamps, synthetic scenario. Exit: app imports, DB initializes, fixture loads, invalid records rejected.
 B. **Ingestion/retrieval:** FDA/local import, PDF/CSV/XLSX parsing with provenance, normalization preserving originals, SAG adapter, SQLite fallback. Exit: source-linked candidates returned; retrieval never confirms a match.
-C. **Deterministic investigation:** explicit-edge traversal, reconciliation, duplicate/impossible movement checks, quantity calculations by unit. Exit: golden scenario matches expected outputs.
+C. **Deterministic investigation:** explicit-edge traversal, point-in-time inventory balance ingestion, latest-snapshot reconciliation per batch/facility, duplicate/conflict detection, trace-linked impact, and independent plan-verifier recomputation. Receipt/transfer quantities are never treated as on-hand stock. Exit: golden scenario matches expected outputs and no containment action passes unless its quantity and evidence references match the independently recomputed confirmed balance.
 D. **Workflow:** bounded LangGraph stages, one local instruction model, deterministic tools, persistent snapshots/checkpoint. Exit: versioned plan and durable pause at approval.
 E. **Approval/execution/audit:** immutable hashes, stale approval rejection, SQLite transaction, idempotency, JSONL verification. Exit: reject/request-evidence creates no task; approve creates one; replay creates no duplicate.
 F. **UI/demo:** dashboard, evidence, trace, impact, plan, approval, audit, reset, startup diagnostics. Exit: judge can run scenario from README offline after setup.
