@@ -150,3 +150,15 @@ def test_parse_inventory_csv_enforces_byte_limit() -> None:
             case_id=document.case_id,
             max_bytes=len(content) - 1,
         )
+
+
+
+def test_inventory_assessment_rejects_invalid_fingerprints() -> None:
+    from pharmashield.domain.inventory import InventoryReconciliationAssessment
+
+    with pytest.raises(DataValidationError, match="SHA-256"):
+        InventoryReconciliationAssessment(
+            case_id="case-inventory",
+            input_snapshot_sha256="not-a-sha256",
+            assessment_sha256="0" * 64,
+        )

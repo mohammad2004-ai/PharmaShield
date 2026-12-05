@@ -165,6 +165,16 @@ class InventoryReconciliationAssessment(BaseModel):
     extraction_issues: list[InventoryExtractionIssue] = Field(default_factory=list)
     impact_assessment: ImpactAssessment | None = None
 
+    @field_validator("case_id")
+    @classmethod
+    def _validate_case_id(cls, value: str) -> str:
+        return _non_empty(value, field_name="case_id")
+
+    @field_validator("input_snapshot_sha256", "assessment_sha256")
+    @classmethod
+    def _validate_assessment_hashes(cls, value: str, info: Any) -> str:
+        return validate_sha256_hex(value, field_name=info.field_name)
+
 
 class PlanImpactBinding(BaseModel):
     """Hash-only plan binding; verification recomputes every value from live evidence."""
