@@ -80,7 +80,9 @@ class AuditEventRecord(BaseModel):
     @classmethod
     def _success_only(cls, value: str) -> str:
         if value != "SUCCESS":
-            raise DataValidationError("This audit event type only records successful task creation.")
+            raise DataValidationError(
+                "This audit event type only records successful task creation."
+            )
         return value
 
     @field_validator("error_code")
@@ -292,11 +294,15 @@ class AuditLogRepository:
             self.audit_path.parent.mkdir(parents=True, exist_ok=True)
             existing = self.audit_path.read_bytes() if self.audit_path.exists() else b""
         except OSError as exc:
-            raise AuditPersistenceError(f"Cannot read/create audit path {self.audit_path}: {exc}") from exc
+            raise AuditPersistenceError(
+                f"Cannot read/create audit path {self.audit_path}: {exc}"
+            ) from exc
 
         if existing:
             if not existing.endswith(b"\n"):
-                raise AuditIntegrityError("Existing JSONL audit projection has an incomplete trailing line.")
+                raise AuditIntegrityError(
+                    "Existing JSONL audit projection has an incomplete trailing line."
+                )
             try:
                 existing_lines = existing.decode("utf-8").splitlines()
                 existing_events: list[dict[str, Any]] = []
@@ -306,10 +312,14 @@ class AuditLogRepository:
                         raise ValueError(f"line {index} is not a JSON object")
                     existing_events.append(parsed)
             except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
-                raise AuditIntegrityError(f"Existing JSONL audit projection is malformed: {exc}") from exc
+                raise AuditIntegrityError(
+                    f"Existing JSONL audit projection is malformed: {exc}"
+                ) from exc
 
             if len(existing_events) > len(events):
-                raise AuditIntegrityError("JSONL audit projection contains events absent from SQLite.")
+                raise AuditIntegrityError(
+                    "JSONL audit projection contains events absent from SQLite."
+                )
             for index, existing_event in enumerate(existing_events):
                 if existing_event != events[index].json_payload():
                     raise AuditIntegrityError(
