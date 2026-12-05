@@ -305,11 +305,26 @@ def test_provenance_must_directly_support_batch_and_facility_in_same_row(
             created_at=now,
         )
     )
-    # No approval is attached to the new plan: approval gate must reject it first.
-    with pytest.raises(IntegrityViolationError, match="no active approval"):
+    gateway = ApprovalGateway(ctx, authorizer=_HumanAuthorizer())
+    gateway.submit_decision(
+        ApprovalRequest(
+            approval_id="approval-provenance-v2",
+            plan_id=new_plan.plan_id,
+            plan_sha256=new_plan.plan_sha256,
+            evidence_snapshot_sha256=new_plan.evidence_snapshot_sha256,
+            approver_id="human-reviewer",
+            decision=ApprovalDecision.APPROVE,
+        ),
+        context=ApprovalSubmissionContext(
+            actor_id="human-reviewer",
+            actor_source=ActorSource.HUMAN_SESSION,
+            session_id="test-session",
+        ),
+        decided_at=now,
+    )
+    with pytest.raises(IntegrityViolationError, match="none directly proves"):
         ctx.containment_tasks.create(
-            _task(new_plan.plan_id, now).model_copy(
-                update={"action_key": "hold:provenance:LOT-100:FAC-NORTH"}
-            ),
+            _task(new_plan.plan_id, now),
             verify_approver=_live_verifier,
         )
+    assert ctx.containment_tasks.list_by_plan(new_plan.plan_id) == []
