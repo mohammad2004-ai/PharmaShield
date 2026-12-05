@@ -278,92 +278,108 @@ class AuditLogRepository:
         return persisted
 
     def sync_jsonl(self) -> int:
-        """Verify an existing JSONL prefix, atomically reconcile it from SQLite, and read it back.
+        """Verify/reconcile the JSONL projection and read it back against SQLite.
 
-        SQLite is authoritative and commits each task+audit event atomically. JSONL is a
-        durable projection. A missing or valid shorter prefix is recoverable; an invalid,
-        reordered, or divergent existing event is treated as tampering and is never replaced.
+        Concurrent task commits can advance the ledger while another process is
+        projecting it. A bounded retry prevents an older snapshot from overwriting
+        a newer projection or treating a legitimate newer prefix as tampering.
         """
-        events = self.list_events()
-        expected_lines = "".join(
-            canonical_json_dumps(event.json_payload()) + "\n" for event in events
-        )
-        expected_bytes = expected_lines.encode("utf-8")
+        for _attempt in range(5):
+            events = self.list_events()
+            expected_lines = "".join(
+                canonical_json_dumps(event.json_payload()) + "\n" for event in events
+            )
+            expected_bytes = expected_lines.encode("utf-8")
 
-        try:
-            self.audit_path.parent.mkdir(parents=True, exist_ok=True)
-            existing = self.audit_path.read_bytes() if self.audit_path.exists() else b""
-        except OSError as exc:
-            raise AuditPersistenceError(
-                f"Cannot read/create audit path {self.audit_path}: {exc}"
-            ) from exc
-
-        if existing:
-            if not existing.endswith(b"\n"):
-                raise AuditIntegrityError(
-                    "Existing JSONL audit projection has an incomplete trailing line."
-                )
             try:
-                existing_lines = existing.decode("utf-8").splitlines()
-                existing_events: list[dict[str, Any]] = []
-                for index, line in enumerate(existing_lines, start=1):
-                    parsed = json.loads(line, object_pairs_hook=_reject_duplicate_json_keys)
-                    if not isinstance(parsed, dict):
-                        raise ValueError(f"line {index} is not a JSON object")
-                    existing_events.append(parsed)
-            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
-                raise AuditIntegrityError(
-                    f"Existing JSONL audit projection is malformed: {exc}"
-                ) from exc
-
-            if len(existing_events) > len(events):
-                raise AuditIntegrityError(
-                    "JSONL audit projection contains events absent from SQLite."
-                )
-            for index, existing_event in enumerate(existing_events):
-                if existing_event != events[index].json_payload():
-                    raise AuditIntegrityError(
-                        f"JSONL audit projection diverges from SQLite at event {index + 1}."
-                    )
-
-        if existing != expected_bytes:
-            temp_name: str | None = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="wb",
-                    prefix=f".{self.audit_path.name}.",
-                    suffix=".tmp",
-                    dir=self.audit_path.parent,
-                    delete=False,
-                ) as handle:
-                    temp_name = handle.name
-                    handle.write(expected_bytes)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(temp_name, self.audit_path)
-                temp_name = None
-                read_back = self.audit_path.read_bytes()
-                if read_back != expected_bytes:
-                    raise AuditPersistenceError(
-                        "JSONL audit projection read-back did not match canonical SQLite ledger."
-                    )
+                self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+                existing = self.audit_path.read_bytes() if self.audit_path.exists() else b""
             except OSError as exc:
                 raise AuditPersistenceError(
-                    f"Failed to persist/read back JSONL audit projection: {exc}"
+                    f"Cannot read/create audit path {self.audit_path}: {exc}"
                 ) from exc
-            finally:
-                if temp_name is not None:
-                    try:
-                        os.unlink(temp_name)
-                    except OSError:
-                        pass
 
-        try:
-            final_bytes = self.audit_path.read_bytes() if self.audit_path.exists() else b""
-        except OSError as exc:
-            raise AuditPersistenceError(
-                f"Final JSONL audit read-back failed: {exc}"
-            ) from exc
-        if final_bytes != expected_bytes:
-            raise AuditPersistenceError("Final JSONL audit projection verification failed.")
-        return len(events)
+            if existing:
+                if not existing.endswith(b"\n"):
+                    raise AuditIntegrityError(
+                        "Existing JSONL audit projection has an incomplete trailing line."
+                    )
+                try:
+                    existing_lines = existing.decode("utf-8").splitlines()
+                    existing_events: list[dict[str, Any]] = []
+                    for index, line in enumerate(existing_lines, start=1):
+                        parsed = json.loads(
+                            line,
+                            object_pairs_hook=_reject_duplicate_json_keys,
+                        )
+                        if not isinstance(parsed, dict):
+                            raise ValueError(f"line {index} is not a JSON object")
+                        existing_events.append(parsed)
+                except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+                    raise AuditIntegrityError(
+                        f"Existing JSONL audit projection is malformed: {exc}"
+                    ) from exc
+
+                if len(existing_events) > len(events):
+                    # Another writer may have committed a later event after our first read.
+                    latest_events = self.list_events()
+                    if len(latest_events) > len(events):
+                        continue
+                    raise AuditIntegrityError(
+                        "JSONL audit projection contains events absent from SQLite."
+                    )
+                for index, existing_event in enumerate(existing_events):
+                    if existing_event != events[index].json_payload():
+                        raise AuditIntegrityError(
+                            f"JSONL audit projection diverges from SQLite at event {index + 1}."
+                        )
+
+            if existing != expected_bytes:
+                temp_name: str | None = None
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        mode="wb",
+                        prefix=f".{self.audit_path.name}.",
+                        suffix=".tmp",
+                        dir=self.audit_path.parent,
+                        delete=False,
+                    ) as handle:
+                        temp_name = handle.name
+                        handle.write(expected_bytes)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    os.replace(temp_name, self.audit_path)
+                    temp_name = None
+                    read_back = self.audit_path.read_bytes()
+                    if read_back != expected_bytes:
+                        raise AuditPersistenceError(
+                            "JSONL audit projection read-back did not match canonical SQLite ledger."
+                        )
+                except OSError as exc:
+                    raise AuditPersistenceError(
+                        f"Failed to persist/read back JSONL audit projection: {exc}"
+                    ) from exc
+                finally:
+                    if temp_name is not None:
+                        try:
+                            os.unlink(temp_name)
+                        except OSError:
+                            pass
+
+            try:
+                final_bytes = self.audit_path.read_bytes() if self.audit_path.exists() else b""
+            except OSError as exc:
+                raise AuditPersistenceError(
+                    f"Final JSONL audit read-back failed: {exc}"
+                ) from exc
+            if final_bytes != expected_bytes:
+                raise AuditPersistenceError("Final JSONL audit projection verification failed.")
+
+            # If the DB advanced during projection, immediately reconcile to its latest state.
+            if self.list_events() != events:
+                continue
+            return len(events)
+
+        raise AuditPersistenceError(
+            "Audit ledger kept changing during JSONL projection; retry the synchronization."
+        )
