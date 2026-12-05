@@ -298,15 +298,20 @@ def _build_grant_vault() -> tuple[
                     f"referenced plan {request.plan_id!r} does not exist."
                 )
 
-            if (
-                request.decision == ApprovalDecision.APPROVE
-                and not storage.plans.has_current_passed_verification(plan, conn=tx)
-            ):
-                raise IntegrityViolationError(
-                    f"Cannot APPROVE plan {plan.plan_id!r}: verification_status="
-                    f"{plan.verification_status!r}; a matching latest PASSED verification "
-                    "attestation is required for the current plan/evidence hashes."
-                )
+            if request.decision == ApprovalDecision.APPROVE:
+                if (
+                    request.plan_sha256 != plan.plan_sha256
+                    or request.evidence_snapshot_sha256 != plan.evidence_snapshot_sha256
+                ):
+                    raise IntegrityViolationError(
+                        f"Approval request hashes do not match current plan {plan.plan_id!r}."
+                    )
+                if not storage.plans.has_current_passed_verification(plan, conn=tx):
+                    raise IntegrityViolationError(
+                        f"Cannot APPROVE plan {plan.plan_id!r}: verification_status="
+                        f"{plan.verification_status!r}; a matching latest PASSED verification "
+                        "attestation is required for the current plan/evidence hashes."
+                    )
 
             grant_id = f"grant-{secrets.token_hex(12)}"
             nonce = secrets.token_hex(16)
