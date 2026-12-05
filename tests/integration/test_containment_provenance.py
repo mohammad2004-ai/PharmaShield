@@ -159,7 +159,7 @@ def _create_case_plan(
         ]
     }
     ev_sha = ctx.source_documents.compute_case_evidence_snapshot_sha256(case.case_id)
-    plan = _create_test_plan(ctx, 
+    plan = _create_test_plan(ctx,
         PlanRecord(
             plan_id="plan-provenance",
             investigation_id=ctx.investigations.create(
@@ -326,7 +326,7 @@ def test_provenance_must_directly_support_batch_and_facility_in_same_row(
             }
         ]
     }
-    new_plan = _create_test_plan(ctx, 
+    new_plan = _create_test_plan(ctx,
         PlanRecord(
             plan_id="plan-provenance-v2",
             investigation_id="inv-provenance",
