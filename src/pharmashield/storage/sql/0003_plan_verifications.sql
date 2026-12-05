@@ -34,11 +34,11 @@ BEGIN
     SELECT RAISE(ABORT, 'plans cannot be inserted as PASSED; deterministic verification is required');
 END;
 
-CREATE TRIGGER trg_plans_passed_requires_latest_attestation
+CREATE TRIGGER trg_plans_status_requires_latest_attestation
 BEFORE UPDATE OF verification_status ON plans
-WHEN NEW.verification_status = 'PASSED'
+WHEN NEW.verification_status != OLD.verification_status
 BEGIN
-    SELECT RAISE(ABORT, 'plans cannot be set to PASSED without a matching latest verification attestation')
+    SELECT RAISE(ABORT, 'plan verification status can only follow a matching latest verification attestation')
     WHERE NOT EXISTS (
         SELECT 1
         FROM plan_verifications AS pv
@@ -50,6 +50,6 @@ BEGIN
           AND pv.plan_id = NEW.plan_id
           AND pv.plan_sha256 = NEW.plan_sha256
           AND pv.evidence_snapshot_sha256 = NEW.evidence_snapshot_sha256
-          AND pv.result = 'PASSED'
+          AND pv.result = NEW.verification_status
     );
 END;
