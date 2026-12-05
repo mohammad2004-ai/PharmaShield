@@ -303,9 +303,9 @@ def _build_grant_vault() -> tuple[
                 and not storage.plans.has_current_passed_verification(plan, conn=tx)
             ):
                 raise IntegrityViolationError(
-                    f"Cannot APPROVE plan {plan.plan_id!r}: the latest deterministic "
-                    "verification attestation is missing, failed, or does not match "
-                    "the current plan/evidence hashes."
+                    f"Cannot APPROVE plan {plan.plan_id!r}: verification_status="
+                    f"{plan.verification_status!r}; a matching latest PASSED verification "
+                    "attestation is required for the current plan/evidence hashes."
                 )
 
             grant_id = f"grant-{secrets.token_hex(12)}"
