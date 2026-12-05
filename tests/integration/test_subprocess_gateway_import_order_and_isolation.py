@@ -49,8 +49,10 @@ from pharmashield.domain import (
     EvidenceRecord,
     InvestigationRecord,
     PlanRecord,
+    SourceDocumentRecord,
     TaskStatus,
     sha256_canonical_json,
+    sha256_text,
     utc_now_iso,
 )
 from pharmashield.exceptions import ApprovalAuthorizationError
@@ -68,15 +70,31 @@ ctx.cases.create(
         updated_at=now,
     )
 )
+doc = ctx.source_documents.create(
+    SourceDocumentRecord(
+        document_id="doc-sub-1",
+        case_id="case-sub-1",
+        source_type="synthetic_csv",
+        source_uri="data/scenarios/sub.csv",
+        filename="sub.csv",
+        sha256=sha256_text("subprocess-synthetic-document"),
+        media_type="text/csv",
+        imported_at=now,
+    )
+)
 ev = ctx.evidence_records.create(
     EvidenceRecord(
         evidence_id="ev-sub-1",
         case_id="case-sub-1",
-        document_id=None,
-        record_type="receipt",
-        original_payload_json={"lot": "LOT-SUB"},
-        normalized_payload_json={"lot": "LOT-SUB"},
-        provenance_json={"source_label": "sub.csv", "locator": "row:1"},
+        document_id=doc.document_id,
+        record_type="inventory_balance",
+        original_payload_json={"lot": "LOT-SUB", "facility": "FAC-SUB"},
+        normalized_payload_json={
+            "batch_id": "LOT-SUB",
+            "lot": "LOT-SUB",
+            "facility_id": "FAC-SUB",
+        },
+        provenance_json={"source_label": doc.filename, "locator": "row:1"},
         created_at=now,
     )
 )
@@ -101,6 +119,14 @@ payload = {
             "target_facility_id": "FAC-SUB",
             "quantity_text": "5",
             "unit": "boxes",
+            "evidence_refs": [{
+                "evidence_id": ev.evidence_id,
+                "document_id": doc.document_id,
+                "record_type": ev.record_type,
+                "source_label": doc.filename,
+                "locator": "row:1",
+                "content_sha256": doc.sha256,
+            }],
         }
     ]
 }
