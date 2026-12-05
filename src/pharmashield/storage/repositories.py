@@ -1402,7 +1402,8 @@ class ApprovalRepository(BaseRepository):
                     )
                 except DataValidationError as exc:
                     raise IntegrityViolationError(
-                        f"Cannot create containment task: provenance/action validation failed: {exc}"
+                        "Cannot create containment task: provenance/action validation "
+                        f"failed: {exc}"
                     ) from exc
 
             _evaluate_live_approver(checker, approval)
