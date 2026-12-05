@@ -28,7 +28,6 @@ from typing import TYPE_CHECKING
 
 from pharmashield.domain.enums import ApprovalDecision
 from pharmashield.domain.models import (
-    PLAN_VERIFICATION_PASSED_STATUS,
     ApprovalRecord,
     ApprovalRequest,
 )
