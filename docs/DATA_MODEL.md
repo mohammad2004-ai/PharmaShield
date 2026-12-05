@@ -18,6 +18,7 @@ Use standard-library `sqlite3`; enable foreign keys on every connection. Use tra
 - **containment_tasks:** task_id PK, plan_id FK, action_key UNIQUE, target_batch_id, target_facility_id, quantity_text nullable, unit nullable, status, created_at, created_by.
 - **tool_invocations:** invocation_id PK, investigation_id FK, tool_name, input_sha256, output_sha256, status, started_at, finished_at, error_code.
 - **schema_migrations:** version PK, applied_at, description.
+- **audit_events:** append-only SQLite source-of-truth ledger with a monotonic sequence, immutable event fields, previous_hash, and event_hash; task and event are committed in one transaction.
 
 Indexes: evidence_records(case_id,record_type), plans(investigation_id,version), approvals(plan_id,decided_at), containment_tasks(plan_id), tool_invocations(investigation_id,started_at).
 
@@ -53,3 +54,13 @@ ToolStatus: STARTED, SUCCEEDED, FAILED, TIMED_OUT.
 - **ApprovalRequest:** approval_id, plan_id, plan_sha256, evidence_snapshot_sha256, approver_id, decision, reason?.
 
 Trust-boundary models forbid unknown fields and preserve original values.
+
+
+## Audit persistence and JSONL projection
+- A successful local containment task and its `audit_events` row are inserted and read back inside the same SQLite transaction. Failure to insert/read back the audit event rolls back task creation.
+- The SQLite audit ledger is authoritative and append-only; database triggers reject UPDATE and DELETE.
+- Each audit event is canonicalized and SHA-256 chained to the preceding event. The first event uses a 64-character zero genesis hash.
+- `data/runtime/audit/events.jsonl` is a durable projection of the SQLite ledger, not a second transactional database. The projection is checked against the authoritative ledger and read back after atomic replacement.
+- A missing or valid shorter JSONL prefix can be reconstructed from SQLite after interruption. A malformed, reordered, extra, or divergent existing event is treated as tampering and blocks success; it is not silently overwritten.
+- If the SQLite transaction commits but JSONL projection persistence/read-back fails, the API raises and does not report task creation as successful. The committed SQLite event remains available for recovery.
+- When a caller supplies an outer SQLite transaction, JSONL projection is deferred until that transaction is committed; the task and audit row remain in the caller's transaction boundary.
