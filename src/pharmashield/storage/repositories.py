@@ -1945,6 +1945,9 @@ class StorageContext:
         self.investigations = InvestigationRepository(db_manager)
         self.plans = PlanRepository(db_manager)
         self.approvals = ApprovalRepository(db_manager)
+        from pharmashield.storage.verification import PlanVerificationService
+
+        self.verification = PlanVerificationService(db_manager, self.plans)
         self.containment_tasks = ContainmentTaskRepository(db_manager, self.audit_logs)
         self.tool_invocations = ToolInvocationRepository(db_manager)
 
