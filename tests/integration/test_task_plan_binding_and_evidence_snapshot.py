@@ -695,7 +695,10 @@ def test_evidence_snapshot_canonical_order_and_failure_when_unrebuildable(
         )
     )
     gw_a = ApprovalGateway(ctx_a, authorizer=_Authorizer())
-    with pytest.raises(IntegrityViolationError, match="live rebuilt evidence snapshot hash"):
+    assert bad_snap_plan.verification_status == "FAILED"
+    bad_verification = ctx_a.plans.get_latest_verification_for_plan(bad_snap_plan.plan_id)
+    assert bad_verification is not None and bad_verification.result == "FAILED"
+    with pytest.raises(IntegrityViolationError, match="verification_status"):
         gw_a.submit_decision(
             ApprovalRequest(
                 approval_id="appr-bad-snap",
