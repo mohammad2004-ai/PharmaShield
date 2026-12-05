@@ -160,7 +160,7 @@ def _seed_approved_passed_plan(
             }
         ]
     }
-    plan = _create_test_plan(ctx, 
+    plan = _create_test_plan(ctx,
         PlanRecord(
             plan_id=f"plan-v4-{suffix}",
             investigation_id=inv.investigation_id,
@@ -400,7 +400,7 @@ def _seed_passed_plan_for_grant_tests(
             }
         ]
     }
-    plan = _create_test_plan(ctx, 
+    plan = _create_test_plan(ctx,
         PlanRecord(
             plan_id=f"plan-{suffix}",
             investigation_id=inv.investigation_id,
@@ -702,7 +702,7 @@ def test_15_grant_rejected_if_plan_or_evidence_changed_before_commit(tmp_path: P
             ],
             "v": 2,
         }
-        _create_test_plan(ctx, 
+        _create_test_plan(ctx,
             PlanRecord(
                 plan_id="plan-v2",
                 investigation_id=inv.investigation_id,
