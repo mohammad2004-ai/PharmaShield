@@ -25,7 +25,8 @@ Persist resumable state in SQLite-backed checkpointing or application-owned snap
 ## Tool contracts
 All inputs/outputs are Pydantic validated; record invocation hashes and status.
 - ingest_recall_source: public notice/local fixture.
-- parse_evidence_file: PDF/CSV/XLSX with provenance.
+- parse_evidence_file: supported source parsers with provenance.
+- parse_relationship_csv: strict UTF-8 canonical edge CSV parser; verify source-document SHA-256 and all rows before returning typed EvidenceRecords; partial imports are rejected.
 - index_evidence: SAG indexing.
 - retrieve_evidence: adapter retrieval.
 - lookup_records: exact SQLite lookup.
