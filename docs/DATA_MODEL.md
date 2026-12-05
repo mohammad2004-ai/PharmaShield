@@ -54,6 +54,21 @@ ToolStatus: STARTED, SUCCEEDED, FAILED, TIMED_OUT.
 - **ImpactLine:** batch_id, facility_id, exact unit partition, confirmed_quantity_text?, potential_quantity_text?, unknown_quantity flag, unknown contribution count, evidence_refs[], unknown_evidence_refs[].
 - **ImpactAssessment:** calculator_version, input SHA-256, assessment SHA-256, contribution count, and deterministic impact lines.
 
+### Deterministic supply-chain graph and trace
+
+Normalized evidence rows may represent a graph edge only when they carry this explicit contract:
+- relationship_id: stable business-event ID shared by duplicate/corroborating source rows.
+- relationship_type: RECEIPT, TRANSFER, or DISTRIBUTION.
+- batch_id, from_node_type, from_node_id, to_node_type, to_node_id, and status.
+- Optional quantity_text and unit, either both present or both null.
+- The evidence row must have a same-case source document and provenance containing the exact source filename and row/page locator; the document SHA-256 is attached to the generated EvidenceReference.
+
+Record type mapping is exact: receipt -> RECEIPT, transfer/stock_movement -> TRANSFER, and distribution -> DISTRIBUTION. RECEIPT is SUPPLIER -> FACILITY. TRANSFER and DISTRIBUTION are FACILITY -> FACILITY; pharmacy sites are represented as FACILITY nodes with their own stable IDs.
+
+The trace engine uses only these source-backed explicit edges. It does not infer missing edges, use fuzzy similarity as proof, or traverse another batch's edges. CONFIRMED paths contain only CONFIRMED relationships; any path containing a POTENTIAL edge is returned separately as POTENTIAL. CONFLICTING, MISSING, UNRESOLVED, malformed, unreferenced, or cross-case relationships are excluded from traversal and reported as conflicts, unresolved relationships, or extraction issues.
+
+Rows sharing one relationship_id are merged only when their batch, relationship, endpoints, and quantity/unit signature agree. Contradictory representations block that relationship ID. Repeated corroborating rows retain all source references. Traversal is cycle-safe, depth-bounded, path-count-bounded, and deterministic. Quantities on successive edges are not summed: the same stock may appear at multiple stages, so impact quantities must come from a separate inventory/reconciliation stage.
+
 ### Deterministic impact calculation
 - `calculate_impact` consumes typed contributions emitted by deterministic trace/reconciliation; SAG retrieval and LLM output are not accepted as proof or as authoritative quantity calculations.
 - Only a known quantity with status `CONFIRMED` contributes to the confirmed total; only a known quantity with status `POTENTIAL` contributes to the potential total.
