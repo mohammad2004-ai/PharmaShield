@@ -354,6 +354,7 @@ def test_cycles_are_not_traversed_and_depth_limit_is_reported() -> None:
     assert result.confirmed_paths == []
     assert result.truncated is True
 
+
 def test_depth_limit_does_not_truncate_when_only_cycle_remains() -> None:
     graph = build_trace_graph(
         [
@@ -398,9 +399,44 @@ def test_invalid_quantity_unit_pair_is_reported_not_traversed() -> None:
         quantity_text="4",
         unit=None,
     )
-    graph = build_trace_graph([record], [_document()])
+    graph = build_trace_graph([record], [_document()], case_id="case-trace")
     assert graph.edges == []
     assert len(graph.extraction_issues) == 1
+
+
+def test_path_count_limit_marks_result_as_truncated() -> None:
+    graph = build_trace_graph(
+        [
+            _evidence(
+                "ev-path-a",
+                relationship_id="rel-path-a",
+                relationship_type="TRANSFER",
+                record_type="transfer",
+                to_node_id="PH-1",
+                locator="row:1",
+            ),
+            _evidence(
+                "ev-path-b",
+                relationship_id="rel-path-b",
+                relationship_type="TRANSFER",
+                record_type="transfer",
+                to_node_id="PH-1",
+                quantity_text="8",
+                locator="row:2",
+            ),
+        ],
+        [_document()],
+        case_id="case-trace",
+    )
+    result = trace_batch(
+        graph,
+        batch_id="LOT-TRACE-01",
+        source_node=_node("FACILITY", "WH-1"),
+        target_node=_node("FACILITY", "PH-1"),
+        max_paths=1,
+    )
+    assert len(result.confirmed_paths) == 1
+    assert result.truncated is True
 
 
 def test_query_limits_and_same_node_queries_are_rejected() -> None:
