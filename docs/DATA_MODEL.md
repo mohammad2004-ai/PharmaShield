@@ -54,6 +54,12 @@ ToolStatus: STARTED, SUCCEEDED, FAILED, TIMED_OUT.
 - **ImpactLine:** batch_id, facility_id, exact unit partition, confirmed_quantity_text?, potential_quantity_text?, unknown_quantity flag, unknown contribution count, evidence_refs[], unknown_evidence_refs[].
 - **ImpactAssessment:** calculator_version, input SHA-256, assessment SHA-256, contribution count, and deterministic impact lines.
 
+### Canonical relationship CSV ingestion
+
+The first deterministic import adapter accepts UTF-8 CSV with these required headers: relationship_id, relationship_type, batch_id, from_node_type, from_node_id, to_node_type, to_node_id, status. The optional quantity_text and unit columns must appear together. Unknown columns, duplicate headers, malformed rows, unsupported relationship types/statuses, invalid endpoint direction, partial quantity/unit pairs, and cross-case metadata are rejected.
+
+The parser verifies the exact byte content against the persisted source document SHA-256 before decoding. Every accepted row becomes an EvidenceRecord with a deterministic row-based ID, original row payload, normalized relationship payload, source filename, logical row locator, and document binding. Parsing is all-or-nothing: callers receive no partial record list if any row is invalid. The parser itself does not write to SQLite; the application persists returned records through EvidenceRecordRepository and then invokes TraceService.
+
 ### Deterministic supply-chain graph and trace
 
 Normalized evidence rows may represent a graph edge only when they carry this explicit contract:
