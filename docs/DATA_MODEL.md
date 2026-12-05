@@ -30,6 +30,14 @@ Indexes: evidence_records(case_id,record_type), plans(investigation_id,version),
 - Numbered migrations tested from empty DB and previous version.
 - Quantity and unit inseparable; unknown is NULL, not zero; incompatible units never aggregate.
 
+### Executable containment provenance
+- Every `HOLD_TASK` or `QUARANTINE_TASK` action must carry one or more typed `EvidenceReference` objects; bare evidence IDs are not accepted.
+- A reference must resolve to an evidence row in the same case and bind the exact evidence ID, record type, document ID, source label, locator, and source-document SHA-256.
+- For a local containment task, at least one referenced normalized evidence row must directly contain both the target batch/lot (`batch_id` or the existing `lot` field) and the exact `facility_id`. These identifiers must occur together in the same row; separate unrelated records, fuzzy matches, and inferred graph paths do not establish this direct provenance requirement.
+- A source-backed reference is required for execution even though `EvidenceReference.document_id` is optional in the general domain contract. Records without a source document remain usable for investigation but cannot authorize a containment task.
+- Quantity provenance is not inferred from a generic `quantity_text` field: receipt quantity is not necessarily current on-hand quantity. Any operational quantity used for a task must be established by the separate deterministic impact calculation and remain covered by the approved plan/evidence snapshot.
+- Provenance is re-read and validated inside the same SQLite transaction as execution authorization. Any missing, mismatched, cross-case, stale, or unsupported reference fails closed.
+
 ## Enums
 EvidenceStatus: CONFIRMED, POTENTIAL, CONFLICTING, MISSING, UNRESOLVED.
 CaseStatus: NEW, INGESTING, INVESTIGATING, AWAITING_APPROVAL, APPROVED, REJECTED, EXECUTED, BLOCKED, FAILED.
