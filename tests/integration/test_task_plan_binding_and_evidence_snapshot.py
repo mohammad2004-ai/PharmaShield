@@ -677,8 +677,16 @@ def test_evidence_snapshot_canonical_order_and_failure_when_unrebuildable(
                 "action_type": "HOLD_TASK",
                 "target_batch_id": "L1",
                 "target_facility_id": "F1",
-                "quantity_text": None,
-                "unit": None,
+                "quantity_text": "10",
+                "unit": "boxes",
+                "evidence_refs": [{
+                    "evidence_id": "ev-1",
+                    "document_id": "doc-a",
+                    "record_type": "receipt",
+                    "source_label": "a.csv",
+                    "locator": "row:1",
+                    "content_sha256": sha256_text("a"),
+                }],
             }
         ]
     }
