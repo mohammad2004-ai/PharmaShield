@@ -182,23 +182,24 @@ def _create_case_plan(
             created_at=now,
         )
     )
-    gateway = ApprovalGateway(ctx, authorizer=_HumanAuthorizer())
-    gateway.submit_decision(
-        ApprovalRequest(
-            approval_id="approval-provenance",
-            plan_id=plan.plan_id,
-            plan_sha256=plan.plan_sha256,
-            evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
-            approver_id="human-reviewer",
-            decision=ApprovalDecision.APPROVE,
-        ),
-        context=ApprovalSubmissionContext(
-            actor_id="human-reviewer",
-            actor_source=ActorSource.HUMAN_SESSION,
-            session_id="test-session",
-        ),
-        decided_at=now,
-    )
+    if plan.verification_status == "PASSED":
+        gateway = ApprovalGateway(ctx, authorizer=_HumanAuthorizer())
+        gateway.submit_decision(
+            ApprovalRequest(
+                approval_id="approval-provenance",
+                plan_id=plan.plan_id,
+                plan_sha256=plan.plan_sha256,
+                evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
+                approver_id="human-reviewer",
+                decision=ApprovalDecision.APPROVE,
+            ),
+            context=ApprovalSubmissionContext(
+                actor_id="human-reviewer",
+                actor_source=ActorSource.HUMAN_SESSION,
+                session_id="test-session",
+            ),
+            decided_at=now,
+        )
     return ctx, plan, now
 
 
@@ -232,8 +233,12 @@ def test_valid_typed_source_backed_provenance_allows_local_task(tmp_path: Path) 
 
 def test_missing_evidence_refs_fail_closed(tmp_path: Path) -> None:
     ctx, plan, now = _create_case_plan(tmp_path, evidence_refs=[])
-    with pytest.raises(IntegrityViolationError, match="no evidence_refs"):
+    assert plan.verification_status == "FAILED"
+    attestation = ctx.plans.get_latest_verification_for_plan(plan.plan_id)
+    assert attestation is not None and attestation.result == "FAILED"
+    with pytest.raises(IntegrityViolationError, match="verification_status"):
         ctx.containment_tasks.create(_task(plan.plan_id, now), verify_approver=_live_verifier)
+    assert ctx.approvals.list_by_plan(plan.plan_id) == []
     assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
 
 
@@ -264,8 +269,13 @@ def test_reference_tampering_fails_closed(
     }
     valid[field] = bad_value
     ctx, plan, now = _create_case_plan(tmp_path, evidence_refs=[valid])
-    with pytest.raises(IntegrityViolationError, match=message):
+    assert plan.verification_status == "FAILED"
+    attestation = ctx.plans.get_latest_verification_for_plan(plan.plan_id)
+    assert attestation is not None and attestation.result == "FAILED"
+    assert message in attestation.report_json
+    with pytest.raises(IntegrityViolationError, match="verification_status"):
         ctx.containment_tasks.create(_task(plan.plan_id, now), verify_approver=_live_verifier)
+    assert ctx.approvals.list_by_plan(plan.plan_id) == []
     assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
 
 
@@ -330,28 +340,29 @@ def test_provenance_must_directly_support_batch_and_facility_in_same_row(
             created_at=now,
         )
     )
+    assert new_plan.verification_status == "FAILED"
+    attestation = ctx.plans.get_latest_verification_for_plan(new_plan.plan_id)
+    assert attestation is not None and attestation.result == "FAILED"
+    assert "none directly proves" in attestation.report_json
     gateway = ApprovalGateway(ctx, authorizer=_HumanAuthorizer())
-    gateway.submit_decision(
-        ApprovalRequest(
-            approval_id="approval-provenance-v2",
-            plan_id=new_plan.plan_id,
-            plan_sha256=new_plan.plan_sha256,
-            evidence_snapshot_sha256=new_plan.evidence_snapshot_sha256,
-            approver_id="human-reviewer",
-            decision=ApprovalDecision.APPROVE,
-        ),
-        context=ApprovalSubmissionContext(
-            actor_id="human-reviewer",
-            actor_source=ActorSource.HUMAN_SESSION,
-            session_id="test-session",
-        ),
-        decided_at=now,
-    )
-    with pytest.raises(IntegrityViolationError, match="none directly proves"):
-        ctx.containment_tasks.create(
-            _task(new_plan.plan_id, now),
-            verify_approver=_live_verifier,
+    with pytest.raises(IntegrityViolationError, match="verification_status"):
+        gateway.submit_decision(
+            ApprovalRequest(
+                approval_id="approval-provenance-v2",
+                plan_id=new_plan.plan_id,
+                plan_sha256=new_plan.plan_sha256,
+                evidence_snapshot_sha256=new_plan.evidence_snapshot_sha256,
+                approver_id="human-reviewer",
+                decision=ApprovalDecision.APPROVE,
+            ),
+            context=ApprovalSubmissionContext(
+                actor_id="human-reviewer",
+                actor_source=ActorSource.HUMAN_SESSION,
+                session_id="test-session",
+            ),
+            decided_at=now,
         )
+    assert ctx.approvals.list_by_plan(new_plan.plan_id) == []
     assert ctx.containment_tasks.list_by_plan(new_plan.plan_id) == []
 
 
