@@ -1388,8 +1388,9 @@ class ApprovalRepository(BaseRepository):
 
             if not PlanRepository(self._db).has_current_passed_verification(plan, conn=tx):
                 raise IntegrityViolationError(
-                    f"Cannot create containment task: plan {plan_id!r} lacks a latest "
-                    "PASSED verification attestation matching the current plan/evidence hashes."
+                    f"Cannot create containment task: plan {plan_id!r} verification_status="
+                    f"{plan.verification_status!r}; 'PASSED' is required and must be backed "
+                    "by the latest matching verification attestation."
                 )
 
             computed_plan_sha = sha256_text(plan.plan_json)
