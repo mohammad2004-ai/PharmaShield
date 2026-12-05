@@ -175,6 +175,7 @@ def test_new_failed_attestation_supersedes_old_pass_and_cannot_be_reverted(
     tmp_path: Path,
 ) -> None:
     ctx, pending, _now = _create_pending_plan(tmp_path)
+    ctx.plans.create(pending)
     first = ctx.verification.verify_plan(pending.plan_id)
     assert first.result == "PASSED"
 
