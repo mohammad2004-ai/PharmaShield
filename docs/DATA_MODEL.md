@@ -20,7 +20,7 @@ Use standard-library `sqlite3`; enable foreign keys on every connection. Use tra
 - **schema_migrations:** version PK, applied_at, description.
 - **audit_events:** append-only SQLite source-of-truth ledger with a monotonic sequence, immutable event fields, previous_hash, and event_hash; task and event are committed in one transaction.
 
-Indexes: evidence_records(case_id,record_type), plans(investigation_id,version), approvals(plan_id,decided_at), containment_tasks(plan_id), tool_invocations(investigation_id,started_at).
+Indexes: evidence_records(case_id,record_type), plans(investigation_id,version), approvals(plan_id,decided_at), containment_tasks(plan_id), tool_invocations(investigation_id,started_at), audit_events(plan_id,sequence).
 
 ## Integrity rules
 - `PRAGMA foreign_keys=ON`; configure busy timeout; validate WAL on target Windows laptop.
