@@ -220,7 +220,10 @@ def test_repository_update_and_query_methods_coverage(tmp_path: Path) -> None:
             created_at=now,
         )
     )
-    verified_plan = ctx.plans.update_verification_status(plan.plan_id, "PASSED")
+    verification = ctx.verification.verify_plan(plan.plan_id)
+    assert verification.result == "PASSED"
+    verified_plan = ctx.plans.get_by_id(plan.plan_id)
+    assert verified_plan is not None
     assert verified_plan.verification_status == "PASSED"
     assert (
         ctx.plans.get_by_investigation_and_version(inv.investigation_id, 1)
