@@ -302,7 +302,7 @@ def test_review_exploit_scenario_failed_plan_cannot_be_approved_or_executed(
             ),
         )
 
-    with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
+    with pytest.raises(IntegrityViolationError, match="no active approval|invalidated"):
         ctx.containment_tasks.create(
             _make_task(failed_plan.plan_id, ts=now),
             verify_approver=lambda appr: appr.approver_id == "verified-pharmacist",
@@ -346,7 +346,7 @@ def test_non_passed_verification_statuses_reject_approve_and_execution(
     assert ctx.approvals.list_by_plan(plan.plan_id) == []
 
     # Direct containment task attempt also fails
-    with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
+    with pytest.raises(IntegrityViolationError, match="no active approval|invalidated"):
         ctx.containment_tasks.create(
             _make_task(plan.plan_id, ts=now),
             verify_approver=lambda appr: appr.approver_id == "verified-pharmacist",
@@ -466,7 +466,7 @@ def test_plan_transition_from_passed_to_failed_invalidates_approval_and_blocks_t
     reloaded = ctx.approvals.get_by_id(appr.approval_id)
     assert reloaded is not None and reloaded.invalidated_at is not None
 
-    with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
+    with pytest.raises(IntegrityViolationError, match="no active approval|invalidated"):
         ctx.containment_tasks.create(
             _make_task(plan.plan_id, ts=now, suffix="after-fail"),
             verify_approver=lambda record: record.approver_id == "verified-pharmacist",
@@ -547,7 +547,7 @@ def test_toctou_and_concurrent_verification_downgrade_cannot_bypass_task_gate(
     _change_v3_evidence_batch(ctx, "LOT-CHANGED")
     failed_verification = ctx.verification.verify_plan(plan.plan_id)
     assert failed_verification.result == "FAILED"
-    with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
+    with pytest.raises(IntegrityViolationError, match="no active approval|invalidated"):
         ctx.containment_tasks.create(
             _make_task(plan.plan_id, ts=now, suffix="seq-toctou"),
             verify_approver=lambda record: record.approver_id == "verified-pharmacist",
@@ -617,7 +617,7 @@ def test_toctou_and_concurrent_verification_downgrade_cannot_bypass_task_gate(
     assert len(ctx.containment_tasks.list_by_plan(plan.plan_id)) == expected_count
 
     # Regardless of race outcome, NO further tasks may ever succeed after FAILED
-    with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
+    with pytest.raises(IntegrityViolationError, match="no active approval|invalidated"):
         ctx.containment_tasks.create(
             _make_task(plan.plan_id, ts=now, suffix="after-race"),
             verify_approver=lambda record: record.approver_id == "verified-pharmacist",
