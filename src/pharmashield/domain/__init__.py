@@ -15,6 +15,7 @@ from pharmashield.domain.models import (
     CaseRecord,
     ContainmentTaskRecord,
     EvidenceRecord,
+    EvidenceReference,
     InvestigationRecord,
     PlanContainmentAction,
     PlanRecord,
@@ -23,6 +24,7 @@ from pharmashield.domain.models import (
     ToolInvocationRecord,
     compute_evidence_snapshot_sha256,
     extract_containment_actions_from_plan,
+    verify_containment_action_evidence,
     verify_containment_task_matches_plan,
 )
 from pharmashield.domain.quantities import (
@@ -51,6 +53,7 @@ __all__ = [
     "ContainmentTaskRecord",
     "EXECUTABLE_CONTAINMENT_ACTION_TYPES",
     "EvidenceRecord",
+    "EvidenceReference",
     "EvidenceStatus",
     "InvestigationRecord",
     "PLAN_VERIFICATION_PASSED_STATUS",
@@ -75,5 +78,6 @@ __all__ = [
     "utc_now_iso",
     "validate_sha256_hex",
     "validate_strict_json_value",
+    "verify_containment_action_evidence",
     "verify_containment_task_matches_plan",
 ]
