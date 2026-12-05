@@ -168,7 +168,13 @@ class TraceGraph(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    case_id: str
     engine_version: str = TRACE_ENGINE_VERSION
+
+    @field_validator("case_id")
+    @classmethod
+    def _non_empty_case_id(cls, value: str) -> str:
+        return _clean_identifier(value, field_name="case_id")
     edges: list[TraceEdge] = Field(default_factory=list)
     conflicts: list[TraceConflict] = Field(default_factory=list)
     unresolved_relationships: list[TraceUnresolvedRelationship] = Field(default_factory=list)
@@ -207,6 +213,7 @@ class TraceResult(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    case_id: str
     engine_version: str = TRACE_ENGINE_VERSION
     batch_id: str
     source_node: TraceNode
@@ -236,6 +243,8 @@ def _edge_signature(edge: TraceEdge) -> tuple[str, ...]:
 def build_trace_graph(
     evidence_records: Iterable[EvidenceRecord],
     source_documents: Iterable[SourceDocumentRecord],
+    *,
+    case_id: str,
 ) -> TraceGraph:
     """Extract explicit relationships from persisted source-backed evidence records.
 
@@ -249,12 +258,18 @@ def build_trace_graph(
     FACILITY -> FACILITY relationships. Every accepted row must bind to a same-case
     source document and its exact filename, locator, and SHA-256.
     """
+    cleaned_case_id = _clean_identifier(case_id, field_name="case_id")
     documents = list(source_documents)
     records = list(evidence_records)
     documents_by_id: dict[str, SourceDocumentRecord] = {}
     evidence_ids: set[str] = set()
 
     for document in documents:
+        if document.case_id != cleaned_case_id:
+            raise DataValidationError(
+                f"Source document {document.document_id!r} does not belong to "
+                f"requested case {cleaned_case_id!r}."
+            )
         if document.document_id in documents_by_id:
             raise DataValidationError(
                 f"Duplicate source document ID in trace input: {document.document_id!r}."
@@ -265,6 +280,11 @@ def build_trace_graph(
     issues: list[TraceExtractionIssue] = []
 
     for evidence in records:
+        if evidence.case_id != cleaned_case_id:
+            raise DataValidationError(
+                f"Evidence record {evidence.evidence_id!r} does not belong to "
+                f"requested case {cleaned_case_id!r}."
+            )
         if evidence.evidence_id in evidence_ids:
             raise DataValidationError(
                 f"Duplicate evidence ID in trace input: {evidence.evidence_id!r}."
@@ -299,7 +319,9 @@ def build_trace_graph(
                 )
 
             if evidence.document_id is None:
-                raise DataValidationError("Relationship evidence is not bound to a source document.")
+                raise DataValidationError(
+                    "Relationship evidence is not bound to a source document."
+                )
             document = documents_by_id.get(evidence.document_id)
             if document is None or document.case_id != evidence.case_id:
                 raise DataValidationError(
@@ -398,7 +420,9 @@ def build_trace_graph(
                     relationship_id=relationship_id,
                     batch_ids=batch_ids,
                     evidence_refs=all_refs,
-                    reason="At least one source record classifies this relationship as CONFLICTING.",
+                    reason=(
+                        "At least one source record classifies this relationship as CONFLICTING."
+                    ),
                 )
             )
             continue
@@ -444,6 +468,7 @@ def build_trace_graph(
         )
     )
     return TraceGraph(
+        case_id=cleaned_case_id,
         edges=accepted_edges,
         conflicts=conflicts,
         unresolved_relationships=unresolved,
@@ -583,6 +608,7 @@ def trace_batch(
         status = "NOT_FOUND"
 
     return TraceResult(
+        case_id=graph.case_id,
         batch_id=cleaned_batch_id,
         source_node=source_node,
         target_node=target_node,

@@ -98,7 +98,7 @@ def test_confirmed_supplier_warehouse_pharmacy_path_is_source_backed() -> None:
         ),
     ]
 
-    graph = build_trace_graph(records, [document])
+    graph = build_trace_graph(records, [document], case_id="case-trace")
     result = trace_batch(
         graph,
         batch_id="LOT-TRACE-01",
@@ -133,6 +133,7 @@ def test_potential_edge_never_becomes_a_confirmed_path() -> None:
             )
         ],
         [_document()],
+        case_id="case-trace",
     )
     result = trace_batch(
         graph,
@@ -167,6 +168,7 @@ def test_conflicting_duplicate_relationship_id_blocks_that_relationship() -> Non
             ),
         ],
         [_document()],
+        case_id="case-trace",
     )
     result = trace_batch(
         graph,
@@ -197,6 +199,7 @@ def test_missing_or_unresolved_relationship_is_not_traversed() -> None:
             )
         ],
         [_document()],
+        case_id="case-trace",
     )
     result = trace_batch(
         graph,
@@ -225,6 +228,7 @@ def test_wrong_batch_and_unconnected_nodes_do_not_create_a_path() -> None:
             )
         ],
         [_document()],
+        case_id="case-trace",
     )
     result = trace_batch(
         graph,
@@ -238,7 +242,7 @@ def test_wrong_batch_and_unconnected_nodes_do_not_create_a_path() -> None:
     assert result.potential_paths == []
 
 
-def test_source_document_must_be_same_case_and_its_hash_is_bound_to_reference() -> None:
+def test_source_documents_from_another_case_are_rejected() -> None:
     record = _evidence(
         "ev-cross-case",
         relationship_id="rel-cross-case",
@@ -246,16 +250,20 @@ def test_source_document_must_be_same_case_and_its_hash_is_bound_to_reference() 
         record_type="transfer",
     )
     cross_case_doc = _document().model_copy(update={"case_id": "another-case"})
-    graph = build_trace_graph([record], [cross_case_doc])
-    result = trace_batch(
-        graph,
-        batch_id="LOT-TRACE-01",
-        source_node=_node("FACILITY", "WH-1"),
-        target_node=_node("FACILITY", "PH-1"),
+    with pytest.raises(DataValidationError, match="does not belong to requested case"):
+        build_trace_graph([record], [cross_case_doc], case_id="case-trace")
+
+
+def test_evidence_records_from_another_case_are_rejected() -> None:
+    record = _evidence(
+        "ev-cross-case-row",
+        relationship_id="rel-cross-case-row",
+        relationship_type="TRANSFER",
+        record_type="transfer",
+        case_id="another-case",
     )
-    assert result.status == "UNRESOLVED"
-    assert graph.edges == []
-    assert len(result.extraction_issues) == 1
+    with pytest.raises(DataValidationError, match="does not belong to requested case"):
+        build_trace_graph([record], [_document()], case_id="case-trace")
 
 
 def test_accepted_trace_edge_carries_source_document_sha256() -> None:
@@ -266,7 +274,7 @@ def test_accepted_trace_edge_carries_source_document_sha256() -> None:
         relationship_type="TRANSFER",
         record_type="transfer",
     )
-    graph = build_trace_graph([record], [document])
+    graph = build_trace_graph([record], [document], case_id="case-trace")
     assert len(graph.edges) == 1
     assert graph.edges[0].evidence_refs[0].content_sha256 == document.sha256
 
@@ -286,7 +294,7 @@ def test_relationship_type_must_match_record_type_and_direction() -> None:
         record_type="receipt",
         from_node_type="FACILITY",
     )
-    graph = build_trace_graph([mismatched, bad_direction], [_document()])
+    graph = build_trace_graph([mismatched, bad_direction], [_document()], case_id="case-trace")
     assert graph.edges == []
     assert len(graph.extraction_issues) == 2
 
@@ -299,7 +307,7 @@ def test_duplicate_evidence_id_is_rejected_before_graph_construction() -> None:
         record_type="transfer",
     )
     with pytest.raises(DataValidationError, match="Duplicate evidence ID"):
-        build_trace_graph([record, record], [_document()])
+        build_trace_graph([record, record], [_document()], case_id="case-trace")
 
 
 def test_cycles_are_not_traversed_and_depth_limit_is_reported() -> None:
@@ -334,6 +342,7 @@ def test_cycles_are_not_traversed_and_depth_limit_is_reported() -> None:
             ),
         ],
         [_document()],
+        case_id="case-trace",
     )
     result = trace_batch(
         graph,
@@ -368,6 +377,7 @@ def test_depth_limit_does_not_truncate_when_only_cycle_remains() -> None:
             ),
         ],
         [_document()],
+        case_id="case-trace",
     )
     result = trace_batch(
         graph,
@@ -394,7 +404,7 @@ def test_invalid_quantity_unit_pair_is_reported_not_traversed() -> None:
 
 
 def test_query_limits_and_same_node_queries_are_rejected() -> None:
-    graph = build_trace_graph([], [])
+    graph = build_trace_graph([], [], case_id="case-trace")
     node = _node("FACILITY", "WH-1")
     with pytest.raises(DataValidationError, match="must be different"):
         trace_batch(graph, batch_id="LOT", source_node=node, target_node=node)

@@ -35,6 +35,13 @@ from pharmashield.domain.models import (
     verify_containment_action_evidence,
     verify_containment_task_matches_plan,
 )
+from pharmashield.domain.quantities import (
+    Quantity,
+    from_storage_quantity_pair,
+    parse_decimal_quantity,
+    sum_quantities,
+    to_storage_quantity_pair,
+)
 from pharmashield.domain.trace import (
     TRACE_ENGINE_VERSION,
     TraceConflict,
@@ -47,13 +54,6 @@ from pharmashield.domain.trace import (
     TraceUnresolvedRelationship,
     build_trace_graph,
     trace_batch,
-)
-from pharmashield.domain.quantities import (
-    Quantity,
-    from_storage_quantity_pair,
-    parse_decimal_quantity,
-    sum_quantities,
-    to_storage_quantity_pair,
 )
 from pharmashield.domain.utils import (
     canonical_json_dumps,
