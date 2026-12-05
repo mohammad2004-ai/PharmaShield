@@ -163,7 +163,11 @@ def _build_verification_vault() -> tuple[Any, Any, Any]:
         with lock:
             pending.pop(grant._nonce, None)
 
-    def execute(service: PlanVerificationService, plan_id: str) -> PlanVerificationRecord:
+    def execute(
+        service: PlanVerificationService,
+        plan_id: str,
+        conn: Any | None = None,
+    ) -> PlanVerificationRecord:
         from pharmashield.storage.verification import PlanVerificationService
 
         if type(service) is not PlanVerificationService:
@@ -171,7 +175,7 @@ def _build_verification_vault() -> tuple[Any, Any, Any]:
                 "Deterministic verification is restricted to the trusted "
                 "PlanVerificationService implementation."
             )
-        with service.db.transaction() as tx:
+        with service.db.transaction(conn) as tx:
             plan, result, report_json, verified_at = service._evaluate(plan_id, tx)
             sequence_row = tx.execute(
                 "SELECT COALESCE(MAX(sequence), 0) + 1 AS next_sequence "
