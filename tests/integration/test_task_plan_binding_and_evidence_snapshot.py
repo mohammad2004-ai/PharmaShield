@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -33,6 +34,25 @@ from pharmashield.services import (
     AuthorizationCheckResult,
 )
 from pharmashield.storage import DatabaseManager, StorageContext, initialize_database
+
+
+def _create_test_plan(
+    storage: StorageContext,
+    record: PlanRecord,
+    *,
+    conn: Any | None = None,
+) -> PlanRecord:
+    """Create a test plan and use the real verifier for any requested PASSED status."""
+    if record.verification_status == "PASSED":
+        pending_record = record.model_copy(update={"verification_status": "PENDING"})
+        created = storage.plans.create(pending_record, conn=conn)
+        storage.verification.verify_plan(created.plan_id, conn=conn)
+        verified = storage.plans.get_by_id(created.plan_id, conn=conn)
+        assert verified is not None
+        return verified
+    return storage.plans.create(record, conn=conn)
+
+
 
 
 class _Authorizer:
@@ -149,7 +169,7 @@ def _seed_case_and_approved_plan(
     )
     ev_sha = ctx.source_documents.compute_case_evidence_snapshot_sha256(case.case_id)
     plan_payload = {"actions": actions}
-    plan = ctx.plans.create(
+    plan = _create_test_plan(ctx, 
         PlanRecord(
             plan_id=plan_id,
             investigation_id=inv.investigation_id,
@@ -662,7 +682,7 @@ def test_evidence_snapshot_canonical_order_and_failure_when_unrebuildable(
             }
         ]
     }
-    bad_snap_plan = ctx_a.plans.create(
+    bad_snap_plan = _create_test_plan(ctx_a, 
         PlanRecord(
             plan_id="plan-bad-snap",
             investigation_id="inv-order",
@@ -695,7 +715,7 @@ def test_evidence_snapshot_canonical_order_and_failure_when_unrebuildable(
         )
 
     # Plan matching live sha_b approves and executes cleanly in ctx_b
-    good_plan = ctx_b.plans.create(
+    good_plan = _create_test_plan(ctx_b, 
         PlanRecord(
             plan_id="plan-order",
             investigation_id="inv-order",
