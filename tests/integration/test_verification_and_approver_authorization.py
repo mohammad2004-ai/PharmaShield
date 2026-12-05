@@ -20,6 +20,7 @@ from pharmashield.domain import (
     EvidenceRecord,
     InvestigationRecord,
     PlanRecord,
+    SourceDocumentRecord,
     TaskStatus,
     sha256_canonical_json,
     utc_now_iso,
@@ -88,19 +89,30 @@ def _seed_investigation(
             updated_at=ts,
         )
     )
+    source_doc = ctx.source_documents.create(
+        SourceDocumentRecord(
+            document_id=f"doc-v3-{suffix}",
+            case_id=case.case_id,
+            source_type="synthetic_csv",
+            source_uri="data/scenarios/fixture.csv",
+            filename="fixture.csv",
+            sha256=sha256_text(f"fixture-v3-{suffix}"),
+            media_type="text/csv",
+            imported_at=ts,
+        )
+    )
     ctx.evidence_records.create(
         EvidenceRecord(
             evidence_id=f"ev-v3-{suffix}",
             case_id=case.case_id,
-            document_id=None,
+            document_id=source_doc.document_id,
             record_type="receipt",
-            original_payload_json={"lot": f"LOT-{suffix}", "qty": "10 boxes"},
+            original_payload_json={"lot": "LOT-1", "qty": "10 boxes"},
             normalized_payload_json={
-                "lot": f"LOT-{suffix}",
-                "quantity_text": "10",
-                "unit": "boxes",
+                "batch_id": "LOT-1", "lot": "LOT-1", "facility_id": "FAC-1",
+                "quantity_text": "10", "unit": "boxes",
             },
-            provenance_json={"source_label": "fixture.csv", "locator": "row:1"},
+            provenance_json={"source_label": source_doc.filename, "locator": "row:1"},
             created_at=ts,
         )
     )
@@ -139,6 +151,16 @@ def _make_plan(
                 "target_facility_id": "FAC-1",
                 "quantity_text": "10",
                 "unit": "boxes",
+                "evidence_refs": [{
+                    "evidence_id": "ev-v3-" + inv_id.removeprefix("inv-v3-"),
+                    "document_id": "doc-v3-" + inv_id.removeprefix("inv-v3-"),
+                    "record_type": "receipt",
+                    "source_label": "fixture.csv",
+                    "locator": "row:1",
+                    "content_sha256": sha256_text(
+                        "fixture-v3-" + inv_id.removeprefix("inv-v3-")
+                    ),
+                }],
             }
         ],
         "version": version,
