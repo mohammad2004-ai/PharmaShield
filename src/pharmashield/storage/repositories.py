@@ -20,6 +20,7 @@ from pharmashield.domain.models import (
     SourceDocumentRecord,
     ToolInvocationRecord,
     compute_evidence_snapshot_sha256,
+    verify_containment_action_evidence,
     verify_containment_task_matches_plan,
 )
 from pharmashield.domain.utils import (
@@ -1367,11 +1368,41 @@ class ApprovalRepository(BaseRepository):
 
             if task is not None:
                 try:
-                    verify_containment_task_matches_plan(plan, task)
+                    matched_action = verify_containment_task_matches_plan(plan, task)
+                    evidence_rows = tx.execute(
+                        """
+                        SELECT evidence_id, case_id, document_id, record_type,
+                               original_payload_json, normalized_payload_json,
+                               provenance_json, created_at
+                        FROM evidence_records
+                        WHERE case_id = ?
+                        ORDER BY evidence_id ASC;
+                        """,
+                        (case_id,),
+                    ).fetchall()
+                    document_rows = tx.execute(
+                        """
+                        SELECT document_id, case_id, source_type, source_uri, filename,
+                               sha256, media_type, imported_at, metadata_json
+                        FROM source_documents
+                        WHERE case_id = ?
+                        ORDER BY document_id ASC;
+                        """,
+                        (case_id,),
+                    ).fetchall()
+                    verify_containment_action_evidence(
+                        matched_action,
+                        case_id=case_id,
+                        evidence_records=[
+                            EvidenceRecordRepository._from_row(row) for row in evidence_rows
+                        ],
+                        source_documents=[
+                            SourceDocumentRepository._from_row(row) for row in document_rows
+                        ],
+                    )
                 except DataValidationError as exc:
                     raise IntegrityViolationError(
-                        f"Cannot create containment task: task does not match approved plan "
-                        f"{plan.plan_id!r}: {exc}"
+                        f"Cannot create containment task: provenance/action validation failed: {exc}"
                     ) from exc
 
             _evaluate_live_approver(checker, approval)
