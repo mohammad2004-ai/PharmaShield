@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -363,6 +364,17 @@ def test_successful_task_has_transactional_sqlite_event_and_verified_jsonl(
     assert len(lines) == 1
     assert json.loads(lines[0]) == event.json_payload()
 
+    # The database itself refuses audit-event updates and deletions.
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        with ctx.db.transaction() as tx:
+            tx.execute(
+                "UPDATE audit_events SET action = 'TAMPERED' WHERE sequence = 1;"
+            )
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        with ctx.db.transaction() as tx:
+            tx.execute("DELETE FROM audit_events WHERE sequence = 1;")
+    assert ctx.audit_logs.list_events() == events
+
 
 def test_audit_insert_failure_rolls_back_task_and_sqlite_event(
     tmp_path: Path,
@@ -439,3 +451,36 @@ def test_tampered_jsonl_projection_is_detected_and_not_overwritten(
     with pytest.raises(AuditIntegrityError, match="diverges from SQLite"):
         ctx.audit_logs.sync_jsonl()
     assert audit_path.read_bytes() == tampered
+
+
+
+def test_jsonl_projection_failure_raises_after_task_and_sqlite_event_commit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx, plan, now = _create_case_plan(tmp_path)
+    original_sync = ctx.audit_logs.sync_jsonl
+    calls = 0
+
+    def fail_after_commit() -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise AuditPersistenceError("simulated post-commit JSONL write failure")
+        return original_sync()
+
+    monkeypatch.setattr(ctx.audit_logs, "sync_jsonl", fail_after_commit)
+    with pytest.raises(AuditPersistenceError, match="post-commit JSONL write failure"):
+        ctx.containment_tasks.create(
+            _task(plan.plan_id, now),
+            verify_approver=_live_verifier,
+        )
+
+    # The task and authoritative SQLite audit row committed together, but success
+    # was not returned because the JSONL projection could not be read back.
+    assert len(ctx.containment_tasks.list_by_plan(plan.plan_id)) == 1
+    assert len(ctx.audit_logs.list_events()) == 1
+
+    monkeypatch.undo()
+    assert ctx.audit_logs.sync_jsonl() == 1
+    assert ctx.audit_logs.audit_path.exists()
