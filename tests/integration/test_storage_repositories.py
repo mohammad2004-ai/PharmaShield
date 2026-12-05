@@ -96,14 +96,29 @@ def _seed_case_investigation_plan(
             updated_at=now,
         )
     )
-    ctx.evidence_records.create(
+    seed_doc = ctx.source_documents.create(
+        SourceDocumentRecord(
+            document_id=f"doc-seed-{case_id}",
+            case_id=case.case_id,
+            source_type="synthetic_csv",
+            source_uri="data/scenarios/seed.csv",
+            filename="seed.csv",
+            sha256=sha256_text("seed-content"),
+            media_type="text/csv",
+            imported_at=now,
+        )
+    )
+    seed_ev = ctx.evidence_records.create(
         EvidenceRecord(
             evidence_id=f"ev-seed-{case_id}",
             case_id=case.case_id,
-            document_id=None,
+            document_id=seed_doc.document_id,
             record_type="receipt",
             original_payload_json={"lot": "LOT-1", "qty": "5 units"},
-            normalized_payload_json={"lot": "LOT-1", "quantity_text": "5", "unit": "units"},
+            normalized_payload_json={
+                "batch_id": "LOT-1", "lot": "LOT-1", "facility_id": "FAC-1",
+                "quantity_text": "5", "unit": "units"
+            },
             provenance_json={"source_label": "seed.csv", "locator": "row:1"},
             created_at=now,
         )
@@ -118,6 +133,14 @@ def _seed_case_investigation_plan(
                 "target_facility_id": "FAC-1",
                 "quantity_text": "5",
                 "unit": "units",
+                "evidence_refs": [{
+                    "evidence_id": seed_ev.evidence_id,
+                    "document_id": seed_doc.document_id,
+                    "record_type": seed_ev.record_type,
+                    "source_label": seed_doc.filename,
+                    "locator": "row:1",
+                    "content_sha256": seed_doc.sha256,
+                }],
             }
         ]
     }
@@ -181,11 +204,40 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
             record_type="receipt",
             original_payload_json={"lot_raw": "lot-syn-100", "qty_raw": "15.5 boxes"},
             normalized_payload_json={
+                "batch_id": "LOT-SYN-100",
                 "lot": "LOT-SYN-100",
+                "facility_id": "FAC-SYN-A",
                 "quantity_text": "15.5",
                 "unit": "boxes",
             },
             provenance_json={"source_label": "synthetic_receipts.csv", "locator": "row:2"},
+            created_at=now,
+        )
+    )
+
+    doc_b = ctx.source_documents.create(
+        SourceDocumentRecord(
+            document_id="doc-synth-02",
+            case_id=case.case_id,
+            source_type="synthetic_csv",
+            source_uri="data/scenarios/synthetic_stock.csv",
+            filename="synthetic_stock.csv",
+            sha256=sha256_text("synthetic-stock-content"),
+            media_type="text/csv",
+            imported_at=now,
+        )
+    )
+    ev_b = ctx.evidence_records.create(
+        EvidenceRecord(
+            evidence_id="ev-synth-02",
+            case_id=case.case_id,
+            document_id=doc_b.document_id,
+            record_type="inventory_balance",
+            original_payload_json={"lot_raw": "LOT-SYN-100", "facility_raw": "FAC-SYN-B"},
+            normalized_payload_json={
+                "batch_id": "LOT-SYN-100", "lot": "LOT-SYN-100", "facility_id": "FAC-SYN-B"
+            },
+            provenance_json={"source_label": doc_b.filename, "locator": "row:3"},
             created_at=now,
         )
     )
@@ -223,6 +275,14 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
                 "target_facility_id": "FAC-SYN-A",
                 "quantity_text": "15.5",
                 "unit": "boxes",
+                "evidence_refs": [{
+                    "evidence_id": ev.evidence_id,
+                    "document_id": doc.document_id,
+                    "record_type": ev.record_type,
+                    "source_label": doc.filename,
+                    "locator": "row:2",
+                    "content_sha256": doc.sha256,
+                }],
             },
             {
                 "action_key": "hold:plan-synth-01:LOT-SYN-100:FAC-SYN-B",
@@ -231,6 +291,14 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
                 "target_facility_id": "FAC-SYN-B",
                 "quantity_text": None,
                 "unit": None,
+                "evidence_refs": [{
+                    "evidence_id": ev_b.evidence_id,
+                    "document_id": doc_b.document_id,
+                    "record_type": ev_b.record_type,
+                    "source_label": doc_b.filename,
+                    "locator": "row:3",
+                    "content_sha256": doc_b.sha256,
+                }],
             },
         ]
     }
