@@ -24,7 +24,10 @@ Persist resumable state in SQLite-backed checkpointing or application-owned snap
 
 ## Tool contracts
 All inputs/outputs are Pydantic validated; record invocation hashes and status.
-- ingest_recall_source: public notice/local fixture.
+- ingest_recall_source: public notice/local fixture; external recall fields are evidence only, not inventory proof.
+- parse_openfda_drug_enforcement_response: SHA-256-verified, all-or-nothing parser for a saved openFDA drug/enforcement JSON response; emits one same-case recall_product EvidenceRecord per result.
+- RecallIntelligenceService: atomically persists product results and rebuilds case-scoped recall intelligence from SQLite.
+- RecallLotCandidate: literal Lot/Batch tokens extracted only from code_info; always POTENTIAL, source-cited, not fuzzy-matched, and not a confirmed batch trace target.
 - parse_evidence_file: supported source parsers with provenance.
 - parse_relationship_csv: strict UTF-8 canonical edge CSV parser; verify source-document SHA-256 and all rows before returning typed EvidenceRecords; partial imports are rejected.
 - index_evidence: SAG indexing.

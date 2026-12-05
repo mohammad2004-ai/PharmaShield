@@ -17,12 +17,17 @@ jobs:
       - name: Download and extract PR source through GitHub API
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          if [[ ! "${PR_HEAD_SHA}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "Invalid pull request head SHA." >&2
+            exit 1
+          fi
           curl --fail --silent --show-error --location --retry 3 \
             --header "Authorization: Bearer ${GH_TOKEN}" \
             --header "Accept: application/vnd.github+json" \
-            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/tarball/${GITHUB_HEAD_REF}" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/tarball/${PR_HEAD_SHA}" \
             | tar -xz --strip-components=1
 
       - name: Set up Python

@@ -11,6 +11,7 @@ from pharmashield.services.approval_gateway import (
     FailClosedExecutionApproverVerifier,
 )
 from pharmashield.services.inventory_service import InventoryReconciliationService
+from pharmashield.services.recall_service import RecallIntelligenceService
 from pharmashield.services.trace_service import TraceService
 
 __all__ = [
@@ -23,5 +24,6 @@ __all__ = [
     "FailClosedApproverAuthorizer",
     "FailClosedExecutionApproverVerifier",
     "InventoryReconciliationService",
+    "RecallIntelligenceService",
     "TraceService",
 ]
