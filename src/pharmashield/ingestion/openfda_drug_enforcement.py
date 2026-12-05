@@ -21,7 +21,6 @@ from pharmashield.domain.recall import (
     RecallLotCandidate,
     RecallProductIntelligence,
 )
-from pharmashield.domain.utils import canonical_json_dumps
 from pharmashield.exceptions import DataValidationError
 
 MAX_OPENFDA_RESPONSE_BYTES = 10 * 1024 * 1024
@@ -327,7 +326,9 @@ def parse_openfda_drug_enforcement_response(
             "Source document source_type must be openfda_drug_enforcement_json."
         )
     if document.media_type.lower() not in {"application/json", "application/fda+json"}:
-        raise DataValidationError("openFDA enforcement source document must have a JSON media type.")
+        raise DataValidationError(
+            "openFDA enforcement source document must have a JSON media type."
+        )
     if hashlib.sha256(content).hexdigest() != document.sha256:
         raise DataValidationError(
             "openFDA response bytes do not match the persisted source document SHA-256."
@@ -337,7 +338,11 @@ def parse_openfda_drug_enforcement_response(
     meta = payload.get("meta")
     if meta is not None and not isinstance(meta, dict):
         raise DataValidationError("openFDA response meta must be a JSON object when present.")
-    last_updated = _normalize_last_updated(meta.get("last_updated")) if isinstance(meta, dict) else None
+    last_updated = (
+        _normalize_last_updated(meta.get("last_updated"))
+        if isinstance(meta, dict)
+        else None
+    )
     results = payload.get("results")
     if not isinstance(results, list) or not results:
         raise DataValidationError("openFDA response must contain a non-empty results array.")
@@ -395,7 +400,8 @@ def reconstruct_recall_product_from_evidence(
     )
     if rebuilt.model_dump(mode="json") != evidence.model_dump(mode="json"):
         raise DataValidationError(
-            "Persisted recall normalized payload/provenance differs from deterministic reconstruction."
+            "Persisted recall normalized payload/provenance differs from "
+            "deterministic reconstruction."
         )
     return intelligence
 
@@ -403,7 +409,9 @@ def reconstruct_recall_product_from_evidence(
 def _record_index_from_id(evidence_id: str, document_id: str) -> int:
     prefix = f"{document_id}:product:"
     if not evidence_id.startswith(prefix):
-        raise DataValidationError("Recall evidence ID does not match the deterministic source-document key.")
+        raise DataValidationError(
+            "Recall evidence ID does not match the deterministic source-document key."
+        )
     suffix = evidence_id[len(prefix):]
     if len(suffix) != 4 or not suffix.isdigit() or int(suffix) < 1:
         raise DataValidationError("Recall evidence ID contains an invalid result index.")

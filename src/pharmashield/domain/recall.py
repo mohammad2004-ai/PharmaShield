@@ -52,7 +52,8 @@ class RecallLotCandidate(BaseModel):
     def _candidate_is_never_confirmed(self) -> RecallLotCandidate:
         if self.status != EvidenceStatus.POTENTIAL:
             raise DataValidationError(
-                "FDA code_info lot candidates must remain POTENTIAL until independently corroborated."
+                "FDA code_info lot candidates must remain POTENTIAL until independently "
+                "corroborated."
             )
         if self.source_field != "code_info":
             raise DataValidationError("Recall lot candidates must originate from code_info.")

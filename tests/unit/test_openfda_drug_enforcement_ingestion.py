@@ -133,7 +133,10 @@ def test_lot_candidates_are_literal_potential_values_with_code_info_citations() 
     assert [item.lot_value for item in candidates] == ["072915", "BX-100", "001-005"]
     assert all(item.status == EvidenceStatus.POTENTIAL for item in candidates)
     assert all(item.source_field == "code_info" for item in candidates)
-    assert all(item.evidence_ref.evidence_id == parsed.evidence_records[0].evidence_id for item in candidates)
+    assert all(
+        item.evidence_ref.evidence_id == parsed.evidence_records[0].evidence_id
+        for item in candidates
+    )
     assert all(item.evidence_ref.content_sha256 == document.sha256 for item in candidates)
     assert candidates[0].source_excerpt == "Lot #: 072915"
     assert candidates[2].lot_value == "001-005"
@@ -141,7 +144,12 @@ def test_lot_candidates_are_literal_potential_values_with_code_info_citations() 
 
 def test_code_info_without_explicit_lot_label_creates_no_targets() -> None:
     content = _response(
-        product={"code_info": "Lot numbers not specified; Expiration 10/29/2015; product code 1234-AB"}
+        product={
+            "code_info": (
+                "Lot numbers not specified; Expiration 10/29/2015; "
+                "product code 1234-AB"
+            )
+        },
     )
     document = _document(content)
 

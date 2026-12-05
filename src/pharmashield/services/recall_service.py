@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-from pharmashield.domain.models import SourceDocumentRecord
 from pharmashield.domain.recall import (
     OPENFDA_DRUG_ENFORCEMENT_SOURCE_TYPE,
     RecallIntelligenceAssessment,
