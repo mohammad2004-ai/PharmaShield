@@ -19,6 +19,7 @@ Use standard-library `sqlite3`; enable foreign keys on every connection. Use tra
 - **tool_invocations:** invocation_id PK, investigation_id FK, tool_name, input_sha256, output_sha256, status, started_at, finished_at, error_code.
 - **schema_migrations:** version PK, applied_at, description.
 - **audit_events:** append-only SQLite source-of-truth ledger with a monotonic sequence, immutable event fields, previous_hash, and event_hash; task and event are committed in one transaction.
+- **plan_verifications:** append-only deterministic verification attestations bound to plan_id, plan_sha256, evidence_snapshot_sha256, verifier_version, result, report_json, report_sha256, and verified_at.
 
 Indexes: evidence_records(case_id,record_type), plans(investigation_id,version), approvals(plan_id,decided_at), containment_tasks(plan_id), tool_invocations(investigation_id,started_at), audit_events(plan_id,sequence).
 
@@ -64,3 +65,11 @@ Trust-boundary models forbid unknown fields and preserve original values.
 - A missing or valid shorter JSONL prefix can be reconstructed from SQLite after interruption. A malformed, reordered, extra, or divergent existing event is treated as tampering and blocks success; it is not silently overwritten.
 - If the SQLite transaction commits but JSONL projection persistence/read-back fails, the API raises and does not report task creation as successful. The committed SQLite event remains available for recovery.
 - When a caller supplies an outer SQLite transaction, JSONL projection is deferred until that transaction is committed; the task and audit row remain in the caller's transaction boundary.
+
+
+## Deterministic verification attestation
+- Plans are created with a non-PASSED status. `PlanRepository.create` rejects caller-supplied `PASSED`.
+- Only `StorageContext.verification.verify_plan(plan_id)` runs the fixed deterministic verifier and may persist a `PASSED` result.
+- The verifier validates the persisted plan hash, latest plan version, live evidence snapshot, action schema, executable-action source provenance, and exact decimal quantity/unit representation.
+- Each verification attempt appends an immutable `plan_verifications` record with a verifier version and canonical report hash. The latest attestation must be `PASSED` and match the exact current plan/evidence hashes before approval or execution.
+- A string status update, a forged `PlanRecord`, or a stale verification attestation cannot authorize approval or execution. Direct SQL access by a fully privileged process remains outside an in-process Python security boundary.
