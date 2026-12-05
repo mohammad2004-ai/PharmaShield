@@ -72,7 +72,7 @@ def test_parse_inventory_csv_rejects_partial_quantity_unit_pair() -> None:
     content = HEADER + b"balance-1,LOT-1,FAC-1,2026-12-01T10:00:00Z,CONFIRMED,12,\n"
     document = _document(content)
 
-    with pytest.raises(DataValidationError, match="quantity"):
+    with pytest.raises(DataValidationError, match="Quantity"):
         parse_inventory_balance_csv(content, document=document, case_id=document.case_id)
 
 

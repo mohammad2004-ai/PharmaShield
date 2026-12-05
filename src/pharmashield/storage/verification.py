@@ -292,13 +292,16 @@ class PlanVerificationService:
                     PlanContainmentAction.model_validate(action.model_dump())
                 except (DataValidationError, ValidationError):
                     quantity_pairs_valid = False
+            quantity_details = (
+                "Executable action quantities are valid decimal/unit pairs; "
+                "unknown values remain null."
+                if quantity_pairs_valid
+                else "An executable action contains an invalid quantity/unit pair."
+            )
             add_check(
                 "quantity_representation",
                 quantity_pairs_valid,
-                "Executable action quantities are valid decimal/unit pairs; "
-                "unknown values remain null.",
-                if quantity_pairs_valid
-                else "An executable action contains an invalid quantity/unit pair.",
+                quantity_details,
             )
 
             if plan_schema_version == 1:
