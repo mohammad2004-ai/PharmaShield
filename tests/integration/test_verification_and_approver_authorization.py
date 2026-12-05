@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -41,6 +42,25 @@ from pharmashield.storage import (
     initialize_database,
 )
 from pharmashield.storage._approval_grant import ApprovalAuthorizationGrant
+
+
+def _create_test_plan(
+    storage: StorageContext,
+    record: PlanRecord,
+    *,
+    conn: Any | None = None,
+) -> PlanRecord:
+    """Create a test plan and use the real verifier for any requested PASSED status."""
+    if record.verification_status == "PASSED":
+        pending_record = record.model_copy(update={"verification_status": "PENDING"})
+        created = storage.plans.create(pending_record, conn=conn)
+        storage.verification.verify_plan(created.plan_id, conn=conn)
+        verified = storage.plans.get_by_id(created.plan_id, conn=conn)
+        assert verified is not None
+        return verified
+    return storage.plans.create(record, conn=conn)
+
+
 
 
 class _StrictSessionAuthorizer:
@@ -166,7 +186,7 @@ def _make_plan(
         ],
         "version": version,
     }
-    return ctx.plans.create(
+    return _create_test_plan(ctx, 
         PlanRecord(
             plan_id=plan_id,
             investigation_id=inv_id,
