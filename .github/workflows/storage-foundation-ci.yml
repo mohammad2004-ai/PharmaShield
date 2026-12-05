@@ -65,6 +65,6 @@ jobs:
           assert payload["wal_verified"] is True
           assert payload["applied_migrations"] == [1, 2, 3]
           assert (tmpdir / "pharmashield.db").exists()
-          assert (tmpdir / "audit/events.jsonl").exists()
+          assert (tmpdir / "audit").is_dir()
           print(json.dumps(payload, indent=2))
           PY

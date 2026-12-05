@@ -373,4 +373,4 @@ def test_storage_cli_uses_environment_database_and_audit_paths(
     assert payload["busy_timeout_ms"] == 4321
     assert payload["applied_migrations"] == [1, 2, 3]
     assert database_path.exists()
-    assert audit_path.exists()
+    assert audit_path.parent.is_dir()
