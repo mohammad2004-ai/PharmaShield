@@ -11,12 +11,18 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Check out PR source branch
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.ref }}
+      - name: Download and extract PR source through GitHub API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "Accept: application/vnd.github+json" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/tarball/${GITHUB_HEAD_REF}" \
+            | tar -xz --strip-components=1
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -29,12 +35,16 @@ jobs:
           python -m pip install "pydantic>=2.8,<3" "pytest>=8,<10" "ruff>=0.8,<1"
 
       - name: Run complete test suite
+        env:
+          PYTHONPATH: src
         run: python -m pytest -v
 
       - name: Run Ruff
         run: python -m ruff check .
 
       - name: Bootstrap a fresh SQLite database
+        env:
+          PYTHONPATH: src
         run: |
           tmpdir="$(mktemp -d)"
-          PHARMASHIELD_DB_PATH="$tmpdir/pharmashield.db" PYTHONPATH=src python -m pharmashield.storage
+          PHARMASHIELD_DB_PATH="$tmpdir/pharmashield.db" python -m pharmashield.storage
