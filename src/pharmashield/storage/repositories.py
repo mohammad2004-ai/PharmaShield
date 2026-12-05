@@ -1358,13 +1358,6 @@ class ApprovalRepository(BaseRepository):
                     f"{exc}"
                 ) from exc
 
-            if not PlanRepository(self._db).has_current_passed_verification(plan, conn=tx):
-                raise IntegrityViolationError(
-                    f"Cannot create containment task: plan {plan_id!r} verification_status="
-                    f"{plan.verification_status!r}; 'PASSED' is required and must be backed "
-                    "by the latest matching verification attestation."
-                )
-
             computed_plan_sha = sha256_text(plan.plan_json)
             if not hmac.compare_digest(plan.plan_sha256, computed_plan_sha):
                 raise IntegrityViolationError(
@@ -1439,6 +1432,13 @@ class ApprovalRepository(BaseRepository):
                 raise IntegrityViolationError(
                     f"Cannot create containment task: approval {approval.approval_id!r} "
                     f"evidence_snapshot_sha256 does not match plan {plan_id!r}."
+                )
+
+            if not PlanRepository(self._db).has_current_passed_verification(plan, conn=tx):
+                raise IntegrityViolationError(
+                    f"Cannot create containment task: plan {plan_id!r} verification_status="
+                    f"{plan.verification_status!r}; 'PASSED' is required and must be backed "
+                    "by the latest matching verification attestation."
                 )
 
             inv_row = tx.execute(
