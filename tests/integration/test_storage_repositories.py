@@ -601,7 +601,7 @@ def test_unique_constraints_and_approval_hash_binding(tmp_path: Path) -> None:
             actor_source=ActorSource.HUMAN_SESSION,
             session_id="test-session",
         ),
-        decided_at=now,
+        decided_at=utc_now_iso(),
     )
 
     # Duplicate action_key on containment_tasks prevents duplicate execution
