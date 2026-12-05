@@ -369,6 +369,13 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
         verify_approver=lambda appr: appr.approver_id == "approver-demo-1",
     )
 
+    # Both successful tasks are represented in one monotonically chained audit ledger.
+    audit_events = ctx.audit_logs.list_events()
+    assert len(audit_events) == 2
+    assert [event.sequence for event in audit_events] == [1, 2]
+    assert audit_events[1].previous_hash == audit_events[0].event_hash
+    assert len(ctx.audit_logs.audit_path.read_text(encoding="utf-8").splitlines()) == 2
+
     # Tool invocation start and completion
     tool_started = ctx.tool_invocations.create(
         ToolInvocationRecord(
