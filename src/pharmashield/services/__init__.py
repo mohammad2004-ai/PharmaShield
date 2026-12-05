@@ -11,6 +11,8 @@ from pharmashield.services.approval_gateway import (
     FailClosedExecutionApproverVerifier,
 )
 
+from pharmashield.services.trace_service import TraceService
+
 __all__ = [
     "ActorSource",
     "ApprovalGateway",
@@ -20,4 +22,5 @@ __all__ = [
     "ExecutionApproverVerifier",
     "FailClosedApproverAuthorizer",
     "FailClosedExecutionApproverVerifier",
+    "TraceService",
 ]

@@ -29,6 +29,7 @@ All inputs/outputs are Pydantic validated; record invocation hashes and status.
 - index_evidence: SAG indexing.
 - retrieve_evidence: adapter retrieval.
 - lookup_records: exact SQLite lookup.
+- TraceService: load evidence/source rows through the case-scoped SQLite repositories and invoke the pure graph engine; read-only, no direct SQL in agents.
 - build_trace_graph: extract only supported explicit normalized relationships from persisted same-case source-backed evidence rows; reject malformed or mismatched provenance.
 - trace_batch: run bounded cycle-safe graph traversal by exact batch and typed source/target nodes; return confirmed and potential paths separately plus conflicts, unresolved edges, and extraction issues.
 - reconcile_findings: deterministic classification.
