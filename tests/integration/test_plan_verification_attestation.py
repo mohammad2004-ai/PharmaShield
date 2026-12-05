@@ -148,6 +148,10 @@ def test_passed_cannot_be_forged_by_repository_or_raw_sql(tmp_path: Path) -> Non
 
     ctx.plans.create(pending)
 
+    # Repository-level status mutators cannot write PASSED or FAILED either.
+    with pytest.raises(IntegrityViolationError, match="controlled exclusively"):
+        ctx.plans.update_verification_status(pending.plan_id, "PASSED")
+
     # Updating a PENDING plan directly to PASSED is also blocked by the database.
     with pytest.raises(sqlite3.IntegrityError, match="latest verification attestation"):
         with ctx.db.transaction() as tx:
