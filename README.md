@@ -10,7 +10,7 @@ PharmaShield AI is a local-first prototype that investigates pharmaceutical reca
 
 The repository now includes a tested foundation: strict domain and persistence models, SQLite migrations and repositories, a human approval gateway, source-backed containment provenance checks, deterministic plan-verification attestations, an append-only audit ledger, and a deterministic impact calculator over typed evidence-linked contributions. The current CI validates **107 tests**, Ruff, and the environment-driven SQLite bootstrap on its Linux runner.
 
-This is **not yet an end-to-end runnable application**. Recall/evidence ingestion, source parsers, deterministic supply-chain graph traversal, scenario fixtures, LangGraph workflow wiring, SAG/Ollama integration, Streamlit UI, full Windows-laptop verification, and end-to-end integration of impact results into plan verification remain incomplete or gated. Do not expose the executor as an application feature until the remaining security review is closed.
+This is **not yet an end-to-end runnable application**. Recall/evidence ingestion and source parsers, curated scenario fixtures, LangGraph workflow wiring, SAG/Ollama integration, Streamlit UI, full Windows-laptop verification, and end-to-end integration of trace/impact results into plan verification remain incomplete or gated. The deterministic trace domain engine now accepts only explicit source-backed receipt, transfer, and distribution relationships; its separate draft PR is under CI review. Do not expose the executor as an application feature until the remaining security review is closed.
 
 ## Core workflow
 
