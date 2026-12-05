@@ -1480,6 +1480,9 @@ class ContainmentTaskRepository(BaseRepository):
         checker = _resolve_live_approver_checker(verify_approver)
         approvals = ApprovalRepository(self._db)
         owns_transaction = conn is None
+        if owns_transaction:
+            # Repair a recoverable projection before accepting another execution attempt.
+            self._audit_logs.sync_jsonl()
         persisted_task: ContainmentTaskRecord | None = None
 
         with self._db.transaction(conn) as tx:
