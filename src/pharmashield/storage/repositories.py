@@ -1071,40 +1071,12 @@ class PlanRepository(BaseRepository):
         *,
         conn: sqlite3.Connection | None = None,
     ) -> PlanRecord:
-        """Update deterministic verification_status on an existing plan."""
-        if not verification_status.strip():
-            raise DataValidationError("verification_status must be non-empty.")
-        cleaned = verification_status.strip()
-        if cleaned == PLAN_VERIFICATION_PASSED_STATUS:
-            raise IntegrityViolationError(
-                "PASSED cannot be assigned directly. Use the trusted deterministic "
-                "PlanVerificationService to create a matching verification attestation."
-            )
-        with self._db.transaction(conn) as tx:
-            rowcount = self._execute_write(
-                """
-                UPDATE plans
-                SET verification_status = ?
-                WHERE plan_id = ?;
-                """,
-                (cleaned, plan_id),
-                context=f"update plan verification_status {plan_id!r}",
-                conn=tx,
-            )
-            if rowcount == 0:
-                raise RecordNotFoundError(f"Plan {plan_id!r} was not found.")
-            if cleaned != PLAN_VERIFICATION_PASSED_STATUS:
-                tx.execute(
-                    """
-                    UPDATE approvals
-                    SET invalidated_at = ?
-                    WHERE plan_id = ? AND invalidated_at IS NULL;
-                    """,
-                    (utc_now_iso(), plan_id),
-                )
-            updated = self.get_by_id(plan_id, conn=tx)
-            assert updated is not None
-            return updated
+        """Reject direct status writes; all transitions require a verifier attestation."""
+        raise IntegrityViolationError(
+            "Plan verification status is controlled exclusively by "
+            "StorageContext.verification.verify_plan(); direct status mutation is prohibited."
+        )
+
 
 
 class ApprovalRepository(BaseRepository):
