@@ -236,7 +236,7 @@ def test_missing_evidence_refs_fail_closed(tmp_path: Path) -> None:
     assert plan.verification_status == "FAILED"
     attestation = ctx.plans.get_latest_verification_for_plan(plan.plan_id)
     assert attestation is not None and attestation.result == "FAILED"
-    with pytest.raises(IntegrityViolationError, match="verification_status"):
+    with pytest.raises(IntegrityViolationError, match="no active approval"):
         ctx.containment_tasks.create(_task(plan.plan_id, now), verify_approver=_live_verifier)
     assert ctx.approvals.list_by_plan(plan.plan_id) == []
     assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
@@ -273,7 +273,7 @@ def test_reference_tampering_fails_closed(
     attestation = ctx.plans.get_latest_verification_for_plan(plan.plan_id)
     assert attestation is not None and attestation.result == "FAILED"
     assert message in attestation.report_json
-    with pytest.raises(IntegrityViolationError, match="verification_status"):
+    with pytest.raises(IntegrityViolationError, match="no active approval"):
         ctx.containment_tasks.create(_task(plan.plan_id, now), verify_approver=_live_verifier)
     assert ctx.approvals.list_by_plan(plan.plan_id) == []
     assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
@@ -345,7 +345,7 @@ def test_provenance_must_directly_support_batch_and_facility_in_same_row(
     assert attestation is not None and attestation.result == "FAILED"
     assert "none directly proves" in attestation.report_json
     gateway = ApprovalGateway(ctx, authorizer=_HumanAuthorizer())
-    with pytest.raises(IntegrityViolationError, match="verification_status"):
+    with pytest.raises(IntegrityViolationError, match="no active approval"):
         gateway.submit_decision(
             ApprovalRequest(
                 approval_id="approval-provenance-v2",
