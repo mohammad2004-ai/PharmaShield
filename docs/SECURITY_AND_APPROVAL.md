@@ -15,7 +15,7 @@ Preserve source bytes or controlled URI and SHA-256; source URI/type/import time
 Execution is allowed only if:
 1. Decision is APPROVE and approver is authorized.
 2. Approval references current plan ID/hash and evidence snapshot hash.
-3. Deterministic verification passed.
+3. The latest immutable deterministic verification attestation is PASSED and matches the exact current plan and evidence snapshot hashes.
 4. No material plan/evidence change occurred after approval.
 5. Every target has acceptable provenance.
 6. Idempotency key has not executed.
@@ -40,3 +40,7 @@ Approval, verification, authorization, execution fail closed. Retrieval may use 
 
 ## Audit recovery boundary
 SQLite and a filesystem JSONL file cannot participate in one atomic transaction. Therefore, the authoritative audit event is inserted in the same SQLite transaction as the containment task. The JSONL projection is reconciled and read back after commit. If projection I/O fails, the operation raises without reporting success; the database task and audit row remain paired and can be projected again. A later startup/recovery pass may rebuild a missing or valid-prefix projection, while any malformed or divergent existing event blocks recovery.
+
+
+## Deterministic verification trust
+A caller-provided `verification_status="PASSED"` is never proof. New plans cannot be inserted as PASSED, and repository status mutation cannot set PASSED. Only the fixed deterministic PlanVerificationService can append an immutable attestation after checking current plan hash, latest version, live evidence snapshot, action schema, direct source-backed provenance for executable actions, and exact quantity/unit representation. Approval and execution re-read the latest attestation and require it to match the current plan/evidence hashes. This is an application-level boundary; a fully privileged process with raw SQLite write access remains trusted and must be isolated by OS permissions/process boundaries in production.
