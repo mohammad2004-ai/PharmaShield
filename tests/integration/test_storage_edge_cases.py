@@ -60,7 +60,7 @@ def test_default_runtime_path_bootstrap_from_empty_directory(
     health = ctx.db.verify_connection()
     assert health.wal_verified is True
     assert health.foreign_keys_enabled is True
-    assert [m.version for m in ctx.migrations.get_applied_migrations()] == [1]
+    assert [m.version for m in ctx.migrations.get_applied_migrations()] == [1, 2]
 
 
 def test_nested_savepoint_and_outer_rollback_behavior(tmp_path: Path) -> None:
