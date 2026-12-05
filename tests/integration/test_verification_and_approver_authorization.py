@@ -23,6 +23,7 @@ from pharmashield.domain import (
     SourceDocumentRecord,
     TaskStatus,
     sha256_canonical_json,
+    sha256_text,
     utc_now_iso,
 )
 from pharmashield.exceptions import ApprovalAuthorizationError, IntegrityViolationError
