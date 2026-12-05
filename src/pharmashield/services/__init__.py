@@ -10,7 +10,6 @@ from pharmashield.services.approval_gateway import (
     FailClosedApproverAuthorizer,
     FailClosedExecutionApproverVerifier,
 )
-
 from pharmashield.services.trace_service import TraceService
 
 __all__ = [

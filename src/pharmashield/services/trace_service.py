@@ -9,7 +9,7 @@ from pharmashield.domain.trace import (
     TraceNode,
     TraceResult,
     build_trace_graph,
-    trace_batch as run_trace_batch,
+    trace_batch,
 )
 
 if TYPE_CHECKING:
@@ -44,7 +44,7 @@ class TraceService:
     ) -> TraceResult:
         """Trace a batch between typed nodes using the case's persisted evidence."""
         graph = self.build_graph(case_id=case_id)
-        return run_trace_batch(
+        return trace_batch(
             graph,
             batch_id=batch_id,
             source_node=source_node,
