@@ -169,7 +169,7 @@ def _seed_case_and_approved_plan(
     )
     ev_sha = ctx.source_documents.compute_case_evidence_snapshot_sha256(case.case_id)
     plan_payload = {"actions": actions}
-    plan = _create_test_plan(ctx, 
+    plan = _create_test_plan(ctx,
         PlanRecord(
             plan_id=plan_id,
             investigation_id=inv.investigation_id,
@@ -693,7 +693,7 @@ def test_evidence_snapshot_canonical_order_and_failure_when_unrebuildable(
             }
         ]
     }
-    bad_snap_plan = _create_test_plan(ctx_a, 
+    bad_snap_plan = _create_test_plan(ctx_a,
         PlanRecord(
             plan_id="plan-bad-snap",
             investigation_id="inv-order",
@@ -729,7 +729,7 @@ def test_evidence_snapshot_canonical_order_and_failure_when_unrebuildable(
         )
 
     # Plan matching live sha_b approves and executes cleanly in ctx_b
-    good_plan = _create_test_plan(ctx_b, 
+    good_plan = _create_test_plan(ctx_b,
         PlanRecord(
             plan_id="plan-order",
             investigation_id="inv-order",

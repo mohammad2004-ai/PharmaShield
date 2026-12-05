@@ -11,12 +11,12 @@ import pytest
 
 from pharmashield.config import AppSettings, StorageConfig
 from pharmashield.exceptions import DatabaseConfigurationError, MigrationError
-from pharmashield.storage.__main__ import main as storage_cli_main
 from pharmashield.storage import (
     DEFAULT_MIGRATIONS_DIR,
     DatabaseManager,
     MigrationRunner,
 )
+from pharmashield.storage.__main__ import main as storage_cli_main
 
 EXPECTED_TABLES = {
     "cases",
