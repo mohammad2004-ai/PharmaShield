@@ -1,5 +1,6 @@
 """SQLite connection, migrations, and repositories."""
 
+from pharmashield.storage.audit import AuditEventRecord, AuditLogRepository
 from pharmashield.storage.connection import ConnectionHealth, DatabaseManager
 from pharmashield.storage.migrations import (
     DEFAULT_MIGRATIONS_DIR,
@@ -24,6 +25,8 @@ from pharmashield.storage.repositories import (
 
 __all__ = [
     "ApprovalRepository",
+    "AuditEventRecord",
+    "AuditLogRepository",
     "CaseRepository",
     "ConnectionHealth",
     "ContainmentTaskRepository",
