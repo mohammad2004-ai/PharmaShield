@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - prep/implementation-blueprint
+      - work/storage-foundation-amro-odeh
 
 permissions:
   contents: read
