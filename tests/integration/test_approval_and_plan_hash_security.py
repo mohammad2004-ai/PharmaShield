@@ -169,6 +169,7 @@ def _plan_payload(
     *,
     suffix: str = "1",
     extra_tag: str | None = None,
+    case_id: str = "case-sec-1",
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "actions": [
@@ -180,12 +181,12 @@ def _plan_payload(
                 "quantity_text": "20",
                 "unit": "boxes",
                 "evidence_refs": [{
-                    "evidence_id": "ev-case-sec-1-1",
-                    "document_id": "doc-case-sec-1-1",
+                    "evidence_id": f"ev-{case_id}-1",
+                    "document_id": f"doc-{case_id}-1",
                     "record_type": "receipt",
                     "source_label": "security_fixture.csv",
                     "locator": "row:1",
-                    "content_sha256": sha256_text("security-fixture-case-sec-1"),
+                    "content_sha256": sha256_text(f"security-fixture-{case_id}"),
                 }],
             }
         ]
@@ -359,7 +360,7 @@ def test_containment_task_blocked_without_approval(tmp_path: Path) -> None:
     ctx = initialize_database(StorageConfig(db_path=tmp_path / "no_approval.db"))
     now = utc_now_iso()
     _, inv, ev_sha = _setup_base_investigation(ctx, ts=now)
-    payload = {"action": "hold"}
+    payload = _plan_payload("plan-no-appr")
     plan = _create_test_plan(ctx, 
         PlanRecord(
             plan_id="plan-no-appr",
@@ -392,7 +393,7 @@ def test_containment_task_blocked_for_non_approve_decisions(
     ctx = initialize_database(StorageConfig(db_path=tmp_path / f"{decision.value.lower()}.db"))
     now = utc_now_iso()
     _, inv, ev_sha = _setup_base_investigation(ctx, ts=now)
-    payload = {"action": "hold"}
+    payload = _plan_payload("plan-non-approve")
     plan = _create_test_plan(ctx, 
         PlanRecord(
             plan_id="plan-non-approve",
@@ -490,13 +491,14 @@ def test_containment_task_blocked_when_approval_belongs_to_another_plan(tmp_path
     _, inv1, ev_sha1 = _setup_base_investigation(ctx, ts=now, case_id="c1", inv_id="inv1")
     _, inv2, ev_sha2 = _setup_base_investigation(ctx, ts=now, case_id="c2", inv_id="inv2")
 
-    payload = _plan_payload("plan-1")
+    payload1 = _plan_payload("plan-1", case_id="c1")
+    payload2 = _plan_payload("plan-2", case_id="c2")
     plan1 = _create_test_plan(ctx, 
         PlanRecord(
             plan_id="plan-1",
             investigation_id=inv1.investigation_id,
             version=1,
-            plan_json=payload,
+            plan_json=payload1,
             evidence_snapshot_sha256=ev_sha1,
             plan_sha256=sha256_canonical_json(payload),
             verification_status="PASSED",
@@ -508,7 +510,7 @@ def test_containment_task_blocked_when_approval_belongs_to_another_plan(tmp_path
             plan_id="plan-2",
             investigation_id=inv2.investigation_id,
             version=1,
-            plan_json=payload,
+            plan_json=payload2,
             evidence_snapshot_sha256=ev_sha2,
             plan_sha256=sha256_canonical_json(payload),
             verification_status="PASSED",
