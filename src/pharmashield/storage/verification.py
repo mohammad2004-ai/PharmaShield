@@ -5,13 +5,17 @@ from __future__ import annotations
 from typing import Any
 
 from pharmashield.domain.models import (
-    EXECUTABLE_CONTAINMENT_ACTION_TYPES,
     PlanContainmentAction,
     PlanRecord,
     extract_containment_actions_from_plan,
     verify_containment_action_evidence,
 )
-from pharmashield.domain.utils import canonical_json_dumps, parse_json_object_or_array, sha256_text, utc_now_iso
+from pharmashield.domain.utils import (
+    canonical_json_dumps,
+    parse_json_object_or_array,
+    sha256_text,
+    utc_now_iso,
+  )
 from pharmashield.exceptions import DataValidationError, IntegrityViolationError
 from pharmashield.storage._verification_grant import execute_verified_plan_verification
 from pharmashield.storage.connection import DatabaseManager
@@ -127,7 +131,7 @@ class PlanVerificationService:
             action_keys: set[str] = set()
             action_types_valid = True
             action_shape_valid = True
-            for index, raw_action in enumerate(raw_actions):
+            for raw_action in raw_actions:
                 if not isinstance(raw_action, dict):
                     action_shape_valid = False
                     continue
@@ -147,7 +151,10 @@ class PlanVerificationService:
                 action_shape_valid and action_types_valid,
                 "Every action has a unique action_key and an allowed action_type."
                 if action_shape_valid and action_types_valid
-                else "Actions contain a missing/duplicate key, non-object entry, or unsupported type.",
+                else (
+                    "Actions contain a missing/duplicate key, non-object entry, "
+                    "or unsupported type."
+                ),
             )
 
             containment_actions, _ = extract_containment_actions_from_plan(plan)
@@ -176,7 +183,10 @@ class PlanVerificationService:
                 provenance_all_passed,
                 "Every executable containment action has same-case source-backed evidence."
                 if provenance_all_passed
-                else "At least one executable containment action has missing or unsupported provenance.",
+                else (
+                    "At least one executable containment action has missing or "
+                    "unsupported provenance."
+                ),
             )
 
             # PlanContainmentAction validates quantity/unit as an inseparable exact
@@ -190,14 +200,23 @@ class PlanVerificationService:
             add_check(
                 "quantity_representation",
                 quantity_pairs_valid,
-                "Executable action quantities are valid decimal/unit pairs; unknown values remain null."
+                "Executable action quantities are valid decimal/unit pairs; "
+                "unknown values remain null."
                 if quantity_pairs_valid
                 else "An executable action contains an invalid quantity/unit pair.",
             )
         except (DataValidationError, ValueError, TypeError) as exc:
             add_check("action_schema", False, str(exc))
-            add_check("containment_provenance", False, "Cannot verify provenance because action parsing failed.")
-            add_check("quantity_representation", False, "Cannot verify quantities because action parsing failed.")
+            add_check(
+                "containment_provenance",
+                False,
+                "Cannot verify provenance because action parsing failed.",
+            )
+            add_check(
+                "quantity_representation",
+                False,
+                "Cannot verify quantities because action parsing failed.",
+            )
 
         passed = all(item["passed"] for item in checks)
         report = {
