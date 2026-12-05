@@ -258,6 +258,53 @@ class PlanRecord(BaseModel):
         return self
 
 
+class PlanVerificationRecord(BaseModel):
+    """Immutable deterministic verification attestation for an exact plan snapshot."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    sequence: int = Field(ge=1)
+    verification_id: str
+    plan_id: str
+    plan_sha256: str
+    evidence_snapshot_sha256: str
+    verifier_version: str
+    result: Literal["PASSED", "FAILED"]
+    report_json: str
+    report_sha256: str
+    verified_at: str
+
+    @field_validator("verification_id", "plan_id", "verifier_version")
+    @classmethod
+    def _non_empty(cls, value: str, info: Any) -> str:
+        return _require_non_empty_str(value, field_name=info.field_name)
+
+    @field_validator("plan_sha256", "evidence_snapshot_sha256", "report_sha256")
+    @classmethod
+    def _validate_hashes(cls, value: str, info: Any) -> str:
+        return validate_sha256_hex(value, field_name=info.field_name)
+
+    @field_validator("report_json", mode="before")
+    @classmethod
+    def _validate_report_json(cls, value: Any) -> str:
+        return _normalize_json_text(value, field_name="report_json", require_dict_root=True)
+
+    @field_validator("verified_at", mode="before")
+    @classmethod
+    def _validate_verified_at(cls, value: object) -> str:
+        return normalize_utc_iso8601(value)  # type: ignore[arg-type]
+
+    @model_validator(mode="after")
+    def _verify_report_sha256(self) -> PlanVerificationRecord:
+        expected = sha256_text(self.report_json)
+        if not hmac.compare_digest(self.report_sha256, expected):
+            raise DataValidationError(
+                "report_sha256 does not match canonical SHA-256 of report_json."
+            )
+        return self
+
+
+
 class ApprovalRequest(BaseModel):
     """Boundary schema for a human approval submission per docs/DATA_MODEL.md."""
 
