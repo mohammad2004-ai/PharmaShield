@@ -88,22 +88,53 @@ def _seed_case_and_approved_plan(
             metadata_json={"rows": 1},
         )
     )
-    ev = ctx.evidence_records.create(
-        EvidenceRecord(
-            evidence_id=f"ev-{case_id}-1",
-            case_id=case.case_id,
-            document_id=doc.document_id,
-            record_type="receipt",
-            original_payload_json={"lot": "LOT-ALPHA-01", "qty": "40 boxes"},
-            normalized_payload_json={
-                "lot": "LOT-ALPHA-01",
-                "quantity_text": "40",
-                "unit": "boxes",
-            },
-            provenance_json={"source_label": "receipts.csv", "locator": "row:2"},
-            created_at=ts,
+    evidence_by_target: dict[tuple[str, str], EvidenceRecord] = {}
+    containment_actions = [
+        action for action in actions
+        if action.get("action_type") in {"HOLD_TASK", "QUARANTINE_TASK"}
+    ]
+    target_pairs = sorted({
+        (str(action.get("target_batch_id")), str(action.get("target_facility_id")))
+        for action in containment_actions
+    }) or [("LOT-ALPHA-01", "FAC-NORTH")]
+
+    for index, (batch_id, facility_id) in enumerate(target_pairs, start=2):
+        evidence = ctx.evidence_records.create(
+            EvidenceRecord(
+                evidence_id=f"ev-{case_id}-{index-1}",
+                case_id=case.case_id,
+                document_id=doc.document_id,
+                record_type="receipt",
+                original_payload_json={"lot": batch_id, "qty": "40 boxes"},
+                normalized_payload_json={
+                    "batch_id": batch_id,
+                    "lot": batch_id,
+                    "facility_id": facility_id,
+                    "quantity_text": "40",
+                    "unit": "boxes",
+                },
+                provenance_json={"source_label": "receipts.csv", "locator": f"row:{index}"},
+                created_at=ts,
+            )
         )
-    )
+        evidence_by_target[(batch_id, facility_id)] = evidence
+
+    for action in containment_actions:
+        batch_id = str(action["target_batch_id"])
+        facility_id = str(action["target_facility_id"])
+        evidence = evidence_by_target[(batch_id, facility_id)]
+        action["evidence_refs"] = [
+            {
+                "evidence_id": evidence.evidence_id,
+                "document_id": doc.document_id,
+                "record_type": evidence.record_type,
+                "source_label": doc.filename,
+                "locator": f"row:{target_pairs.index((batch_id, facility_id)) + 2}",
+                "content_sha256": doc.sha256,
+            }
+        ]
+
+    ev = next(iter(evidence_by_target.values()))
     inv = ctx.investigations.create(
         InvestigationRecord(
             investigation_id=inv_id,
