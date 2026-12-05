@@ -345,7 +345,7 @@ def test_provenance_must_directly_support_batch_and_facility_in_same_row(
     assert attestation is not None and attestation.result == "FAILED"
     assert "none directly proves" in attestation.report_json
     gateway = ApprovalGateway(ctx, authorizer=_HumanAuthorizer())
-    with pytest.raises(IntegrityViolationError, match="no active approval"):
+    with pytest.raises(IntegrityViolationError, match="verification_status"):
         gateway.submit_decision(
             ApprovalRequest(
                 approval_id="approval-provenance-v2",
