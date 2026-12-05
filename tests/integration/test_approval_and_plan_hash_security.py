@@ -500,7 +500,7 @@ def test_containment_task_blocked_when_approval_belongs_to_another_plan(tmp_path
             version=1,
             plan_json=payload1,
             evidence_snapshot_sha256=ev_sha1,
-            plan_sha256=sha256_canonical_json(payload),
+            plan_sha256=sha256_canonical_json(payload1),
             verification_status="PASSED",
             created_at=now,
         )
@@ -512,7 +512,7 @@ def test_containment_task_blocked_when_approval_belongs_to_another_plan(tmp_path
             version=1,
             plan_json=payload2,
             evidence_snapshot_sha256=ev_sha2,
-            plan_sha256=sha256_canonical_json(payload),
+            plan_sha256=sha256_canonical_json(payload2),
             verification_status="PASSED",
             created_at=now,
         )
