@@ -40,6 +40,25 @@ from pharmashield.services import (
 from pharmashield.storage import StorageContext, initialize_database
 
 
+def _create_test_plan(
+    storage: StorageContext,
+    record: PlanRecord,
+    *,
+    conn: Any | None = None,
+) -> PlanRecord:
+    """Create a test plan and use the real verifier for any requested PASSED status."""
+    if record.verification_status == "PASSED":
+        pending_record = record.model_copy(update={"verification_status": "PENDING"})
+        created = storage.plans.create(pending_record, conn=conn)
+        storage.verification.verify_plan(created.plan_id, conn=conn)
+        verified = storage.plans.get_by_id(created.plan_id, conn=conn)
+        assert verified is not None
+        return verified
+    return storage.plans.create(record, conn=conn)
+
+
+
+
 class _HumanAuthorizer:
     def verify_approver(
         self,
@@ -140,7 +159,7 @@ def _create_case_plan(
         ]
     }
     ev_sha = ctx.source_documents.compute_case_evidence_snapshot_sha256(case.case_id)
-    plan = ctx.plans.create(
+    plan = _create_test_plan(ctx, 
         PlanRecord(
             plan_id="plan-provenance",
             investigation_id=ctx.investigations.create(
@@ -297,7 +316,7 @@ def test_provenance_must_directly_support_batch_and_facility_in_same_row(
             }
         ]
     }
-    new_plan = ctx.plans.create(
+    new_plan = _create_test_plan(ctx, 
         PlanRecord(
             plan_id="plan-provenance-v2",
             investigation_id="inv-provenance",
