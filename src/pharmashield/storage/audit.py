@@ -353,7 +353,8 @@ class AuditLogRepository:
                     read_back = self.audit_path.read_bytes()
                     if read_back != expected_bytes:
                         raise AuditPersistenceError(
-                            "JSONL audit projection read-back did not match canonical SQLite ledger."
+                            "JSONL audit projection read-back did not match "
+                            "canonical SQLite ledger."
                         )
                 except OSError as exc:
                     raise AuditPersistenceError(
