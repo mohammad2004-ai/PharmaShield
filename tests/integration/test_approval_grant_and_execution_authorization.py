@@ -341,15 +341,30 @@ def _seed_passed_plan_for_grant_tests(
             updated_at=ts,
         )
     )
-    ctx.evidence_records.create(
+    source_doc = ctx.source_documents.create(
+        SourceDocumentRecord(
+            document_id=f"doc-{suffix}",
+            case_id=case.case_id,
+            source_type="synthetic_csv",
+            source_uri="data/scenarios/synth.csv",
+            filename="synth.csv",
+            sha256=sha256_text(f"synth-document-{suffix}"),
+            media_type="text/csv",
+            imported_at=ts,
+        )
+    )
+    evidence = ctx.evidence_records.create(
         EvidenceRecord(
             evidence_id=f"ev-{suffix}",
             case_id=case.case_id,
-            document_id=None,
-            record_type="receipt",
-            original_payload_json={"lot": "LOT-G1", "qty": "12 boxes"},
-            normalized_payload_json={"lot": "LOT-G1", "quantity_text": "12", "unit": "boxes"},
-            provenance_json={"source_label": "synth.csv", "locator": "row:1"},
+            document_id=source_doc.document_id,
+            record_type="inventory_balance",
+            original_payload_json={"lot": "LOT-1", "qty": "25 boxes"},
+            normalized_payload_json={
+                "batch_id": "LOT-1", "lot": "LOT-1", "facility_id": "FAC-1",
+                "quantity_text": "25", "unit": "boxes",
+            },
+            provenance_json={"source_label": source_doc.filename, "locator": "row:1"},
             created_at=ts,
         )
     )
@@ -374,6 +389,14 @@ def _seed_passed_plan_for_grant_tests(
                 "target_facility_id": "FAC-1",
                 "quantity_text": "25",
                 "unit": "boxes",
+                "evidence_refs": [{
+                    "evidence_id": evidence.evidence_id,
+                    "document_id": source_doc.document_id,
+                    "record_type": evidence.record_type,
+                    "source_label": source_doc.filename,
+                    "locator": "row:1",
+                    "content_sha256": source_doc.sha256,
+                }],
             }
         ]
     }
