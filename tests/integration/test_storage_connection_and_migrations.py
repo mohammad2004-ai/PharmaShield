@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import platform
 import sqlite3
 from pathlib import Path
 
 import pytest
 
-from pharmashield.config import StorageConfig
-from pharmashield.exceptions import MigrationError
+from pharmashield.config import AppSettings, StorageConfig
+from pharmashield.exceptions import DatabaseConfigurationError, MigrationError
 from pharmashield.storage import (
     DEFAULT_MIGRATIONS_DIR,
     DatabaseManager,
     MigrationRunner,
 )
+from pharmashield.storage.__main__ import main as storage_cli_main
 
 EXPECTED_TABLES = {
     "cases",
@@ -26,6 +28,8 @@ EXPECTED_TABLES = {
     "containment_tasks",
     "tool_invocations",
     "schema_migrations",
+    "audit_events",
+    "plan_verifications",
 }
 
 EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
@@ -106,6 +110,16 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "error_code",
     ],
     "schema_migrations": ["version", "applied_at", "description"],
+    "audit_events": [
+        "sequence", "event_id", "timestamp_utc", "actor_id", "action", "case_id",
+        "investigation_id", "plan_id", "plan_version", "evidence_snapshot_sha256",
+        "target_refs_json", "result", "error_code", "previous_hash", "event_hash",
+    ],
+    "plan_verifications": [
+        "sequence", "verification_id", "plan_id", "plan_sha256",
+        "evidence_snapshot_sha256", "verifier_version", "result",
+        "report_json", "report_sha256", "verified_at",
+    ],
 }
 
 EXPECTED_INDEXES = {
@@ -114,6 +128,8 @@ EXPECTED_INDEXES = {
     "idx_approvals_plan_decided",
     "idx_containment_tasks_plan",
     "idx_tool_invocations_investigation_started",
+    "idx_audit_events_plan_sequence",
+    "idx_plan_verifications_plan_sequence",
 }
 
 
@@ -126,9 +142,9 @@ def test_create_database_from_scratch_with_wal_and_foreign_keys(tmp_path: Path) 
     report = runner.migrate()
 
     assert db_file.exists()
-    assert report.applied_versions == [1]
+    assert report.applied_versions == [1, 2, 3]
     assert report.skipped_versions == []
-    assert report.current_version == 1
+    assert report.current_version == 3
 
     health = manager.verify_connection()
     assert health.foreign_keys_enabled is True
@@ -184,6 +200,8 @@ def test_all_tables_columns_indexes_and_unique_constraints_exist(tmp_path: Path)
         assert len(conn.execute("PRAGMA foreign_key_list(approvals);").fetchall()) == 1
         assert len(conn.execute("PRAGMA foreign_key_list(containment_tasks);").fetchall()) == 1
         assert len(conn.execute("PRAGMA foreign_key_list(tool_invocations);").fetchall()) == 1
+        assert len(conn.execute("PRAGMA foreign_key_list(audit_events);").fetchall()) == 3
+        assert len(conn.execute("PRAGMA foreign_key_list(plan_verifications);").fetchall()) == 1
 
 
 def test_migrations_are_idempotent_and_record_metadata(tmp_path: Path) -> None:
@@ -192,20 +210,24 @@ def test_migrations_are_idempotent_and_record_metadata(tmp_path: Path) -> None:
     runner = MigrationRunner(manager)
 
     first = runner.migrate()
-    assert first.applied_versions == [1]
+    assert first.applied_versions == [1, 2, 3]
     assert first.skipped_versions == []
 
     applied_before = runner.get_applied_migrations()
-    assert len(applied_before) == 1
+    assert len(applied_before) == 3
     assert applied_before[0].version == 1
     assert applied_before[0].description == "initial schema"
+    assert applied_before[1].version == 2
+    assert applied_before[1].description == "audit events"
+    assert applied_before[2].version == 3
+    assert applied_before[2].description == "plan verifications"
     assert applied_before[0].applied_at.endswith("Z")
 
     # Running migrate again must skip version 1 and never reapply it
     second = runner.migrate()
     assert second.applied_versions == []
-    assert second.skipped_versions == [1]
-    assert second.current_version == 1
+    assert second.skipped_versions == [1, 2, 3]
+    assert second.current_version == 3
 
     applied_after = runner.get_applied_migrations()
     assert applied_after == applied_before
@@ -281,7 +303,7 @@ def test_sqlite_check_constraints_reject_invalid_quantities_and_statuses(tmp_pat
         conn.execute(
             "INSERT INTO plans (plan_id, investigation_id, version, plan_json, "
             "evidence_snapshot_sha256, plan_sha256, verification_status, created_at) "
-            "VALUES ('p1', 'inv1', 1, '{}', ?, ?, 'PASSED', '2026-12-04T10:00:00Z');",
+            "VALUES ('p1', 'inv1', 1, '{}', ?, ?, 'PENDING', '2026-12-04T10:00:00Z');",
             ("a" * 64, "b" * 64),
         )
 
@@ -308,3 +330,47 @@ def test_sqlite_check_constraints_reject_invalid_quantities_and_statuses(tmp_pat
                 "VALUES ('c_bad', 'Invalid', NULL, 'NOT_A_REAL_STATUS', "
                 "'2026-12-04T10:00:00Z', '2026-12-04T10:00:00Z');"
             )
+
+
+
+def test_in_memory_database_is_rejected_until_shared_connection_support_exists() -> None:
+    with pytest.raises(DatabaseConfigurationError, match=":memory:.*unsupported"):
+        StorageConfig(db_path=Path(":memory:"))
+
+
+def test_app_settings_derive_audit_path_for_custom_database() -> None:
+    database_path = Path("tmp/runtime/custom.db")
+    settings = AppSettings.from_env(
+        {
+            "PHARMASHIELD_DB_PATH": str(database_path),
+            "PHARMASHIELD_BUSY_TIMEOUT_MS": "4321",
+        }
+    )
+
+    expected_audit_path = database_path.with_name(f"{database_path.name}.audit.jsonl")
+    assert settings.storage.db_path == database_path
+    assert settings.storage.audit_path is None
+    assert settings.storage.resolved_audit_path() == expected_audit_path
+    assert settings.audit_path == expected_audit_path
+
+
+def test_storage_cli_uses_environment_database_and_audit_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database_path = tmp_path / "configured" / "pharmashield.db"
+    audit_path = tmp_path / "configured" / "audit" / "events.jsonl"
+    monkeypatch.setenv("PHARMASHIELD_DB_PATH", str(database_path))
+    monkeypatch.setenv("PHARMASHIELD_AUDIT_PATH", str(audit_path))
+    monkeypatch.setenv("PHARMASHIELD_BUSY_TIMEOUT_MS", "4321")
+
+    storage_cli_main()
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["db_target"] == str(database_path)
+    assert payload["audit_path"] == str(audit_path)
+    assert payload["busy_timeout_ms"] == 4321
+    assert payload["applied_migrations"] == [1, 2, 3]
+    assert database_path.exists()
+    assert audit_path.parent.is_dir()

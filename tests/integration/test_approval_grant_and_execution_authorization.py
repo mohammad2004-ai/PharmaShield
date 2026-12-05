@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -38,6 +39,25 @@ from pharmashield.storage._approval_grant import (
     ApprovalAuthorizationGrant,
     execute_verified_gateway_approval,
 )
+
+
+def _create_test_plan(
+    storage: StorageContext,
+    record: PlanRecord,
+    *,
+    conn: Any | None = None,
+) -> PlanRecord:
+    """Create a test plan and use the real verifier for any requested PASSED status."""
+    if record.verification_status == "PASSED":
+        pending_record = record.model_copy(update={"verification_status": "PENDING"})
+        created = storage.plans.create(pending_record, conn=conn)
+        storage.verification.verify_plan(created.plan_id, conn=conn)
+        verified = storage.plans.get_by_id(created.plan_id, conn=conn)
+        assert verified is not None
+        return verified
+    return storage.plans.create(record, conn=conn)
+
+
 
 
 class _RoleRegistryAuthorizer:
@@ -81,19 +101,30 @@ def _seed_approved_passed_plan(
             updated_at=ts,
         )
     )
+    source_doc = ctx.source_documents.create(
+        SourceDocumentRecord(
+            document_id=f"doc-v4-{suffix}",
+            case_id=case.case_id,
+            source_type="synthetic_csv",
+            source_uri="data/scenarios/fixture.csv",
+            filename="fixture.csv",
+            sha256=sha256_text(f"fixture-v4-{suffix}"),
+            media_type="text/csv",
+            imported_at=ts,
+        )
+    )
     ctx.evidence_records.create(
         EvidenceRecord(
             evidence_id=f"ev-v4-{suffix}",
             case_id=case.case_id,
-            document_id=None,
+            document_id=source_doc.document_id,
             record_type="receipt",
-            original_payload_json={"lot": f"LOT-{suffix}", "qty": "25 boxes"},
+            original_payload_json={"lot": "LOT-1", "qty": "25 boxes"},
             normalized_payload_json={
-                "lot": f"LOT-{suffix}",
-                "quantity_text": "25",
-                "unit": "boxes",
+                "batch_id": "LOT-1", "lot": "LOT-1", "facility_id": "FAC-1",
+                "quantity_text": "25", "unit": "boxes",
             },
-            provenance_json={"source_label": "fixture.csv", "locator": "row:1"},
+            provenance_json={"source_label": source_doc.filename, "locator": "row:1"},
             created_at=ts,
         )
     )
@@ -118,10 +149,18 @@ def _seed_approved_passed_plan(
                 "target_facility_id": "FAC-1",
                 "quantity_text": "25",
                 "unit": "boxes",
+                "evidence_refs": [{
+                    "evidence_id": "ev-v4-" + suffix,
+                    "document_id": "doc-v4-" + suffix,
+                    "record_type": "receipt",
+                    "source_label": "fixture.csv",
+                    "locator": "row:1",
+                    "content_sha256": sha256_text(f"fixture-v4-{suffix}"),
+                }],
             }
         ]
     }
-    plan = ctx.plans.create(
+    plan = _create_test_plan(ctx,
         PlanRecord(
             plan_id=f"plan-v4-{suffix}",
             investigation_id=inv.investigation_id,
@@ -302,15 +341,30 @@ def _seed_passed_plan_for_grant_tests(
             updated_at=ts,
         )
     )
-    ctx.evidence_records.create(
+    source_doc = ctx.source_documents.create(
+        SourceDocumentRecord(
+            document_id=f"doc-{suffix}",
+            case_id=case.case_id,
+            source_type="synthetic_csv",
+            source_uri="data/scenarios/synth.csv",
+            filename="synth.csv",
+            sha256=sha256_text(f"synth-document-{suffix}"),
+            media_type="text/csv",
+            imported_at=ts,
+        )
+    )
+    evidence = ctx.evidence_records.create(
         EvidenceRecord(
             evidence_id=f"ev-{suffix}",
             case_id=case.case_id,
-            document_id=None,
-            record_type="receipt",
-            original_payload_json={"lot": "LOT-G1", "qty": "12 boxes"},
-            normalized_payload_json={"lot": "LOT-G1", "quantity_text": "12", "unit": "boxes"},
-            provenance_json={"source_label": "synth.csv", "locator": "row:1"},
+            document_id=source_doc.document_id,
+            record_type="inventory_balance",
+            original_payload_json={"lot": "LOT-1", "qty": "25 boxes"},
+            normalized_payload_json={
+                "batch_id": "LOT-1", "lot": "LOT-1", "facility_id": "FAC-1",
+                "quantity_text": "25", "unit": "boxes",
+            },
+            provenance_json={"source_label": source_doc.filename, "locator": "row:1"},
             created_at=ts,
         )
     )
@@ -335,10 +389,18 @@ def _seed_passed_plan_for_grant_tests(
                 "target_facility_id": "FAC-1",
                 "quantity_text": "25",
                 "unit": "boxes",
+                "evidence_refs": [{
+                    "evidence_id": evidence.evidence_id,
+                    "document_id": source_doc.document_id,
+                    "record_type": evidence.record_type,
+                    "source_label": source_doc.filename,
+                    "locator": "row:1",
+                    "content_sha256": source_doc.sha256,
+                }],
             }
         ]
     }
-    plan = ctx.plans.create(
+    plan = _create_test_plan(ctx,
         PlanRecord(
             plan_id=f"plan-{suffix}",
             investigation_id=inv.investigation_id,
@@ -640,7 +702,7 @@ def test_15_grant_rejected_if_plan_or_evidence_changed_before_commit(tmp_path: P
             ],
             "v": 2,
         }
-        ctx.plans.create(
+        _create_test_plan(ctx,
             PlanRecord(
                 plan_id="plan-v2",
                 investigation_id=inv.investigation_id,

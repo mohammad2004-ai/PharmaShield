@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -39,6 +40,25 @@ from pharmashield.services import (
     AuthorizationCheckResult,
 )
 from pharmashield.storage import DatabaseManager, StorageContext
+
+
+def _create_test_plan(
+    storage: StorageContext,
+    record: PlanRecord,
+    *,
+    conn: Any | None = None,
+) -> PlanRecord:
+    """Create a test plan and use the real verifier for any requested PASSED status."""
+    if record.verification_status == "PASSED":
+        pending_record = record.model_copy(update={"verification_status": "PENDING"})
+        created = storage.plans.create(pending_record, conn=conn)
+        storage.verification.verify_plan(created.plan_id, conn=conn)
+        verified = storage.plans.get_by_id(created.plan_id, conn=conn)
+        assert verified is not None
+        return verified
+    return storage.plans.create(record, conn=conn)
+
+
 
 
 class _VerifiedTestApprover:
@@ -96,14 +116,29 @@ def _seed_case_investigation_plan(
             updated_at=now,
         )
     )
-    ctx.evidence_records.create(
+    seed_doc = ctx.source_documents.create(
+        SourceDocumentRecord(
+            document_id=f"doc-seed-{case_id}",
+            case_id=case.case_id,
+            source_type="synthetic_csv",
+            source_uri="data/scenarios/seed.csv",
+            filename="seed.csv",
+            sha256=sha256_text("seed-content"),
+            media_type="text/csv",
+            imported_at=now,
+        )
+    )
+    seed_ev = ctx.evidence_records.create(
         EvidenceRecord(
             evidence_id=f"ev-seed-{case_id}",
             case_id=case.case_id,
-            document_id=None,
+            document_id=seed_doc.document_id,
             record_type="receipt",
             original_payload_json={"lot": "LOT-1", "qty": "5 units"},
-            normalized_payload_json={"lot": "LOT-1", "quantity_text": "5", "unit": "units"},
+            normalized_payload_json={
+                "batch_id": "LOT-1", "lot": "LOT-1", "facility_id": "FAC-1",
+                "quantity_text": "5", "unit": "units"
+            },
             provenance_json={"source_label": "seed.csv", "locator": "row:1"},
             created_at=now,
         )
@@ -118,10 +153,18 @@ def _seed_case_investigation_plan(
                 "target_facility_id": "FAC-1",
                 "quantity_text": "5",
                 "unit": "units",
+                "evidence_refs": [{
+                    "evidence_id": seed_ev.evidence_id,
+                    "document_id": seed_doc.document_id,
+                    "record_type": seed_ev.record_type,
+                    "source_label": seed_doc.filename,
+                    "locator": "row:1",
+                    "content_sha256": seed_doc.sha256,
+                }],
             }
         ]
     }
-    plan = ctx.plans.create(
+    plan = _create_test_plan(ctx,
         PlanRecord(
             plan_id=plan_id,
             investigation_id=inv.investigation_id,
@@ -181,11 +224,40 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
             record_type="receipt",
             original_payload_json={"lot_raw": "lot-syn-100", "qty_raw": "15.5 boxes"},
             normalized_payload_json={
+                "batch_id": "LOT-SYN-100",
                 "lot": "LOT-SYN-100",
+                "facility_id": "FAC-SYN-A",
                 "quantity_text": "15.5",
                 "unit": "boxes",
             },
             provenance_json={"source_label": "synthetic_receipts.csv", "locator": "row:2"},
+            created_at=now,
+        )
+    )
+
+    doc_b = ctx.source_documents.create(
+        SourceDocumentRecord(
+            document_id="doc-synth-02",
+            case_id=case.case_id,
+            source_type="synthetic_csv",
+            source_uri="data/scenarios/synthetic_stock.csv",
+            filename="synthetic_stock.csv",
+            sha256=sha256_text("synthetic-stock-content"),
+            media_type="text/csv",
+            imported_at=now,
+        )
+    )
+    ev_b = ctx.evidence_records.create(
+        EvidenceRecord(
+            evidence_id="ev-synth-02",
+            case_id=case.case_id,
+            document_id=doc_b.document_id,
+            record_type="inventory_balance",
+            original_payload_json={"lot_raw": "LOT-SYN-100", "facility_raw": "FAC-SYN-B"},
+            normalized_payload_json={
+                "batch_id": "LOT-SYN-100", "lot": "LOT-SYN-100", "facility_id": "FAC-SYN-B"
+            },
+            provenance_json={"source_label": doc_b.filename, "locator": "row:3"},
             created_at=now,
         )
     )
@@ -223,6 +295,14 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
                 "target_facility_id": "FAC-SYN-A",
                 "quantity_text": "15.5",
                 "unit": "boxes",
+                "evidence_refs": [{
+                    "evidence_id": ev.evidence_id,
+                    "document_id": doc.document_id,
+                    "record_type": ev.record_type,
+                    "source_label": doc.filename,
+                    "locator": "row:2",
+                    "content_sha256": doc.sha256,
+                }],
             },
             {
                 "action_key": "hold:plan-synth-01:LOT-SYN-100:FAC-SYN-B",
@@ -231,10 +311,18 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
                 "target_facility_id": "FAC-SYN-B",
                 "quantity_text": None,
                 "unit": None,
+                "evidence_refs": [{
+                    "evidence_id": ev_b.evidence_id,
+                    "document_id": doc_b.document_id,
+                    "record_type": ev_b.record_type,
+                    "source_label": doc_b.filename,
+                    "locator": "row:3",
+                    "content_sha256": doc_b.sha256,
+                }],
             },
         ]
     }
-    plan = ctx.plans.create(
+    plan = _create_test_plan(ctx,
         PlanRecord(
             plan_id="plan-synth-01",
             investigation_id=inv.investigation_id,
@@ -300,6 +388,13 @@ def test_full_repository_crud_and_reopen_after_close(tmp_path: Path) -> None:
         ),
         verify_approver=lambda appr: appr.approver_id == "approver-demo-1",
     )
+
+    # Both successful tasks are represented in one monotonically chained audit ledger.
+    audit_events = ctx.audit_logs.list_events()
+    assert len(audit_events) == 2
+    assert [event.sequence for event in audit_events] == [1, 2]
+    assert audit_events[1].previous_hash == audit_events[0].event_hash
+    assert len(ctx.audit_logs.audit_path.read_text(encoding="utf-8").splitlines()) == 2
 
     # Tool invocation start and completion
     tool_started = ctx.tool_invocations.create(
@@ -442,7 +537,7 @@ def test_foreign_keys_block_nonexistent_references_and_cross_case_links(tmp_path
 
     # Non-existent investigation_id on plans & tool_invocations
     with pytest.raises(IntegrityViolationError):
-        ctx.plans.create(
+        _create_test_plan(ctx,
             PlanRecord(
                 plan_id="plan-orphan",
                 investigation_id="nonexistent-inv",
@@ -570,7 +665,7 @@ def test_unique_constraints_and_approval_hash_binding(tmp_path: Path) -> None:
 
     # Duplicate (investigation_id, version) on plans
     with pytest.raises(DuplicateRecordError):
-        ctx.plans.create(
+        _create_test_plan(ctx,
             PlanRecord(
                 plan_id="plan-dup-version",
                 investigation_id=inv.investigation_id,

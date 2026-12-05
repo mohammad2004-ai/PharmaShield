@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -20,8 +21,10 @@ from pharmashield.domain import (
     EvidenceRecord,
     InvestigationRecord,
     PlanRecord,
+    SourceDocumentRecord,
     TaskStatus,
     sha256_canonical_json,
+    sha256_text,
     utc_now_iso,
 )
 from pharmashield.exceptions import ApprovalAuthorizationError, IntegrityViolationError
@@ -39,6 +42,25 @@ from pharmashield.storage import (
     initialize_database,
 )
 from pharmashield.storage._approval_grant import ApprovalAuthorizationGrant
+
+
+def _create_test_plan(
+    storage: StorageContext,
+    record: PlanRecord,
+    *,
+    conn: Any | None = None,
+) -> PlanRecord:
+    """Create a test plan and use the real verifier for any requested PASSED status."""
+    if record.verification_status == "PASSED":
+        pending_record = record.model_copy(update={"verification_status": "PENDING"})
+        created = storage.plans.create(pending_record, conn=conn)
+        storage.verification.verify_plan(created.plan_id, conn=conn)
+        verified = storage.plans.get_by_id(created.plan_id, conn=conn)
+        assert verified is not None
+        return verified
+    return storage.plans.create(record, conn=conn)
+
+
 
 
 class _StrictSessionAuthorizer:
@@ -88,19 +110,30 @@ def _seed_investigation(
             updated_at=ts,
         )
     )
+    source_doc = ctx.source_documents.create(
+        SourceDocumentRecord(
+            document_id=f"doc-v3-{suffix}",
+            case_id=case.case_id,
+            source_type="synthetic_csv",
+            source_uri="data/scenarios/fixture.csv",
+            filename="fixture.csv",
+            sha256=sha256_text(f"fixture-v3-{suffix}"),
+            media_type="text/csv",
+            imported_at=ts,
+        )
+    )
     ctx.evidence_records.create(
         EvidenceRecord(
             evidence_id=f"ev-v3-{suffix}",
             case_id=case.case_id,
-            document_id=None,
+            document_id=source_doc.document_id,
             record_type="receipt",
-            original_payload_json={"lot": f"LOT-{suffix}", "qty": "10 boxes"},
+            original_payload_json={"lot": "LOT-1", "qty": "10 boxes"},
             normalized_payload_json={
-                "lot": f"LOT-{suffix}",
-                "quantity_text": "10",
-                "unit": "boxes",
+                "batch_id": "LOT-1", "lot": "LOT-1", "facility_id": "FAC-1",
+                "quantity_text": "10", "unit": "boxes",
             },
-            provenance_json={"source_label": "fixture.csv", "locator": "row:1"},
+            provenance_json={"source_label": source_doc.filename, "locator": "row:1"},
             created_at=ts,
         )
     )
@@ -117,6 +150,24 @@ def _seed_investigation(
         )
     )
     return inv, ctx.source_documents.compute_case_evidence_snapshot_sha256(case.case_id)
+
+
+def _change_v3_evidence_batch(
+    ctx: StorageContext,
+    batch_id: str,
+    *,
+    conn: Any | None = None,
+) -> None:
+    normalized_json = (
+        '{"batch_id":"' + batch_id + '","facility_id":"FAC-1","lot":"' + batch_id
+        + '","quantity_text":"10","unit":"boxes"}'
+    )
+    with ctx.db.transaction(conn) as tx:
+        tx.execute(
+            "UPDATE evidence_records SET normalized_payload_json = ? "
+            "WHERE evidence_id = 'ev-v3-1';",
+            (normalized_json,),
+        )
 
 
 def _make_plan(
@@ -139,11 +190,21 @@ def _make_plan(
                 "target_facility_id": "FAC-1",
                 "quantity_text": "10",
                 "unit": "boxes",
+                "evidence_refs": [{
+                    "evidence_id": "ev-v3-" + inv_id.removeprefix("inv-v3-"),
+                    "document_id": "doc-v3-" + inv_id.removeprefix("inv-v3-"),
+                    "record_type": "receipt",
+                    "source_label": "fixture.csv",
+                    "locator": "row:1",
+                    "content_sha256": sha256_text(
+                        "fixture-v3-" + inv_id.removeprefix("inv-v3-")
+                    ),
+                }],
             }
         ],
         "version": version,
     }
-    return ctx.plans.create(
+    return _create_test_plan(ctx,
         PlanRecord(
             plan_id=plan_id,
             investigation_id=inv_id,
@@ -241,7 +302,10 @@ def test_review_exploit_scenario_failed_plan_cannot_be_approved_or_executed(
             ),
         )
 
-    with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
+    with pytest.raises(
+        IntegrityViolationError,
+        match="verification_status|no active approval|invalidated",
+    ):
         ctx.containment_tasks.create(
             _make_task(failed_plan.plan_id, ts=now),
             verify_approver=lambda appr: appr.approver_id == "verified-pharmacist",
@@ -285,7 +349,7 @@ def test_non_passed_verification_statuses_reject_approve_and_execution(
     assert ctx.approvals.list_by_plan(plan.plan_id) == []
 
     # Direct containment task attempt also fails
-    with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
+    with pytest.raises(IntegrityViolationError, match="no active approval|invalidated"):
         ctx.containment_tasks.create(
             _make_task(plan.plan_id, ts=now),
             verify_approver=lambda appr: appr.approver_id == "verified-pharmacist",
@@ -343,10 +407,10 @@ def test_only_passed_plan_with_authorized_human_approve_allows_task_creation(
         )
 
     # Update verification_status to exact PASSED
-    passed_plan = ctx.plans.update_verification_status(
-        plan.plan_id,
-        PLAN_VERIFICATION_PASSED_STATUS,
-    )
+    verification = ctx.verification.verify_plan(plan.plan_id)
+    assert verification.result == PLAN_VERIFICATION_PASSED_STATUS
+    passed_plan = ctx.plans.get_by_id(plan.plan_id)
+    assert passed_plan is not None
     assert passed_plan.verification_status == "PASSED"
 
     appr = gateway.submit_decision(
@@ -398,37 +462,49 @@ def test_plan_transition_from_passed_to_failed_invalidates_approval_and_blocks_t
         decided_at=now,
     )
 
-    # Deterministic verification is re-run and flips to FAILED
-    ctx.plans.update_verification_status(plan.plan_id, "FAILED")
+    # A source change makes deterministic verification fail and invalidates approval.
+    _change_v3_evidence_batch(ctx, "LOT-CHANGED")
+    failed_verification = ctx.verification.verify_plan(plan.plan_id)
+    assert failed_verification.result == "FAILED"
     reloaded = ctx.approvals.get_by_id(appr.approval_id)
     assert reloaded is not None and reloaded.invalidated_at is not None
 
-    with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
+    with pytest.raises(IntegrityViolationError, match="no active approval|invalidated"):
         ctx.containment_tasks.create(
             _make_task(plan.plan_id, ts=now, suffix="after-fail"),
             verify_approver=lambda record: record.approver_id == "verified-pharmacist",
         )
     assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
 
-    # Switching back to PASSED does NOT revive the invalidated approval; re-approval is required
-    ctx.plans.update_verification_status(plan.plan_id, "PASSED")
+    # Restore the evidence and re-verify; the previous approval remains invalidated.
+    _change_v3_evidence_batch(ctx, "LOT-1")
+    verification = ctx.verification.verify_plan(plan.plan_id)
+    assert verification.result == "PASSED"
     with pytest.raises(IntegrityViolationError, match="invalidated"):
         ctx.containment_tasks.create(
             _make_task(plan.plan_id, ts=now, suffix="revive-attempt"),
             verify_approver=lambda record: record.approver_id == "verified-pharmacist",
         )
 
-    # Even if verification_status were altered in SQL while invalidated_at stays NULL
+    # Direct SQL cannot forge a status transition without a new matching attestation.
+    with pytest.raises(Exception, match="latest verification attestation"):
+        with ctx.db.transaction() as tx:
+            tx.execute(
+                "UPDATE plans SET verification_status = 'FAILED' WHERE plan_id = ?;",
+                (plan.plan_id,),
+            )
     with ctx.db.transaction() as tx:
         tx.execute(
             "UPDATE approvals SET invalidated_at = NULL WHERE approval_id = ?;",
             (appr.approval_id,),
         )
         tx.execute(
-            "UPDATE plans SET verification_status = 'FAILED' WHERE plan_id = ?;",
-            (plan.plan_id,),
+            "UPDATE evidence_records SET normalized_payload_json = ? "
+            "WHERE evidence_id = 'ev-v3-1';",
+            ('{"batch_id":"LOT-CHANGED","facility_id":"FAC-1","lot":"LOT-CHANGED",'
+             '"quantity_text":"10","unit":"boxes"}',),
         )
-    with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
+    with pytest.raises(IntegrityViolationError, match="rebuilt case evidence snapshot hash"):
         ctx.containment_tasks.create(
             _make_task(plan.plan_id, ts=now, suffix="sql-flip"),
             verify_approver=lambda record: record.approver_id == "verified-pharmacist",
@@ -471,16 +547,20 @@ def test_toctou_and_concurrent_verification_downgrade_cannot_bypass_task_gate(
         verify_approver=lambda record: record.approver_id == "verified-pharmacist",
     )
     assert checked.approval_id == appr.approval_id
-    ctx.plans.update_verification_status(plan.plan_id, "FAILED")
-    with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
+    _change_v3_evidence_batch(ctx, "LOT-CHANGED")
+    failed_verification = ctx.verification.verify_plan(plan.plan_id)
+    assert failed_verification.result == "FAILED"
+    with pytest.raises(IntegrityViolationError, match="no active approval|invalidated"):
         ctx.containment_tasks.create(
             _make_task(plan.plan_id, ts=now, suffix="seq-toctou"),
             verify_approver=lambda record: record.approver_id == "verified-pharmacist",
         )
     assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
 
-    # Reset to PASSED with fresh approval and race task creation against verification downgrade
-    ctx.plans.update_verification_status(plan.plan_id, "PASSED")
+    # Restore evidence and obtain a new PASSED attestation before re-approval.
+    _change_v3_evidence_batch(ctx, "LOT-1")
+    passed_again = ctx.verification.verify_plan(plan.plan_id)
+    assert passed_again.result == "PASSED"
     appr2 = gateway.submit_decision(
         ApprovalRequest(
             approval_id="appr-race-verif-2",
@@ -517,7 +597,10 @@ def test_toctou_and_concurrent_verification_downgrade_cannot_bypass_task_gate(
         worker_ctx = StorageContext(DatabaseManager(StorageConfig(db_path=db_file)))
         barrier.wait()
         try:
-            worker_ctx.plans.update_verification_status(plan.plan_id, "FAILED")
+            with worker_ctx.db.transaction() as tx:
+                _change_v3_evidence_batch(worker_ctx, "LOT-CHANGED", conn=tx)
+                result = worker_ctx.verification.verify_plan(plan.plan_id, conn=tx)
+                assert result.result == "FAILED"
         except Exception as exc:  # pragma: no cover
             unexpected_errors.append(exc)
 
@@ -537,7 +620,7 @@ def test_toctou_and_concurrent_verification_downgrade_cannot_bypass_task_gate(
     assert len(ctx.containment_tasks.list_by_plan(plan.plan_id)) == expected_count
 
     # Regardless of race outcome, NO further tasks may ever succeed after FAILED
-    with pytest.raises(IntegrityViolationError, match="'PASSED' is required"):
+    with pytest.raises(IntegrityViolationError, match="no active approval|invalidated"):
         ctx.containment_tasks.create(
             _make_task(plan.plan_id, ts=now, suffix="after-race"),
             verify_approver=lambda record: record.approver_id == "verified-pharmacist",

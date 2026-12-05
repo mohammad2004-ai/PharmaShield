@@ -258,6 +258,53 @@ class PlanRecord(BaseModel):
         return self
 
 
+class PlanVerificationRecord(BaseModel):
+    """Immutable deterministic verification attestation for an exact plan snapshot."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    sequence: int = Field(ge=1)
+    verification_id: str
+    plan_id: str
+    plan_sha256: str
+    evidence_snapshot_sha256: str
+    verifier_version: str
+    result: Literal["PASSED", "FAILED"]
+    report_json: str
+    report_sha256: str
+    verified_at: str
+
+    @field_validator("verification_id", "plan_id", "verifier_version")
+    @classmethod
+    def _non_empty(cls, value: str, info: Any) -> str:
+        return _require_non_empty_str(value, field_name=info.field_name)
+
+    @field_validator("plan_sha256", "evidence_snapshot_sha256", "report_sha256")
+    @classmethod
+    def _validate_hashes(cls, value: str, info: Any) -> str:
+        return validate_sha256_hex(value, field_name=info.field_name)
+
+    @field_validator("report_json", mode="before")
+    @classmethod
+    def _validate_report_json(cls, value: Any) -> str:
+        return _normalize_json_text(value, field_name="report_json", require_dict_root=True)
+
+    @field_validator("verified_at", mode="before")
+    @classmethod
+    def _validate_verified_at(cls, value: object) -> str:
+        return normalize_utc_iso8601(value)  # type: ignore[arg-type]
+
+    @model_validator(mode="after")
+    def _verify_report_sha256(self) -> PlanVerificationRecord:
+        expected = sha256_text(self.report_json)
+        if not hmac.compare_digest(self.report_sha256, expected):
+            raise DataValidationError(
+                "report_sha256 does not match canonical SHA-256 of report_json."
+            )
+        return self
+
+
+
 class ApprovalRequest(BaseModel):
     """Boundary schema for a human approval submission per docs/DATA_MODEL.md."""
 
@@ -455,6 +502,44 @@ class SchemaMigrationRecord(BaseModel):
         return normalize_utc_iso8601(value)  # type: ignore[arg-type]
 
 
+class EvidenceReference(BaseModel):
+    """Typed provenance pointer for a persisted evidence record and source document."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    evidence_id: str
+    document_id: str | None = None
+    record_type: str
+    source_label: str
+    locator: str
+    content_sha256: str
+    excerpt: str | None = None
+
+    @field_validator("evidence_id", "record_type", "source_label", "locator")
+    @classmethod
+    def _non_empty(cls, value: str, info: Any) -> str:
+        return _require_non_empty_str(value, field_name=info.field_name)
+
+    @field_validator("document_id")
+    @classmethod
+    def _optional_document_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _require_non_empty_str(value, field_name="document_id")
+
+    @field_validator("content_sha256")
+    @classmethod
+    def _validate_content_sha256(cls, value: str) -> str:
+        return validate_sha256_hex(value, field_name="content_sha256")
+
+    @field_validator("excerpt")
+    @classmethod
+    def _optional_excerpt(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
+
+
 class PlanContainmentAction(BaseModel):
     """Executable containment action schema extracted deterministically from `plan_json`."""
 
@@ -468,7 +553,7 @@ class PlanContainmentAction(BaseModel):
     unit: str | None = None
     action_id: str | None = None
     rationale: str | None = None
-    evidence_refs: list[Any] | None = None
+    evidence_refs: list[EvidenceReference] = Field(default_factory=list)
 
     @field_validator("action_key", "target_batch_id", "target_facility_id")
     @classmethod
@@ -601,6 +686,128 @@ def verify_containment_task_matches_plan(
         )
 
     return matched
+
+
+
+def verify_containment_action_evidence(
+    action: PlanContainmentAction,
+    *,
+    case_id: str,
+    evidence_records: Iterable[EvidenceRecord],
+    source_documents: Iterable[SourceDocumentRecord],
+) -> None:
+    """Fail closed unless persisted evidence directly links the action batch to its facility.
+
+    Each reference must resolve to a same-case evidence row and its source document.
+    At least one referenced normalized row must contain both the target lot/batch
+    identifier and facility identifier. This deliberately does not infer multi-hop
+    relationships from separate rows or fuzzy matches.
+    """
+    cleaned_case_id = _require_non_empty_str(case_id, field_name="case_id")
+    if not action.evidence_refs:
+        raise DataValidationError(
+            f"Containment action {action.action_key!r} has no evidence_refs; "
+            "at least one persisted provenance reference is required."
+        )
+
+    evidence_by_id = {item.evidence_id: item for item in evidence_records}
+    documents_by_id = {item.document_id: item for item in source_documents}
+    supporting_reference_found = False
+
+    for reference in action.evidence_refs:
+        evidence = evidence_by_id.get(reference.evidence_id)
+        if evidence is None:
+            raise DataValidationError(
+                f"Evidence reference {reference.evidence_id!r} does not resolve "
+                "to a persisted record."
+            )
+        if evidence.case_id != cleaned_case_id:
+            raise DataValidationError(
+                f"Evidence reference {reference.evidence_id!r} belongs to another case."
+            )
+        if evidence.record_type != reference.record_type:
+            raise DataValidationError(
+                f"Evidence reference {reference.evidence_id!r} record_type does not match storage."
+            )
+        if evidence.document_id is None or reference.document_id is None:
+            raise DataValidationError(
+                f"Evidence reference {reference.evidence_id!r} is not bound to a source document."
+            )
+        if evidence.document_id != reference.document_id:
+            raise DataValidationError(
+                f"Evidence reference {reference.evidence_id!r} document_id does not match storage."
+            )
+
+        document = documents_by_id.get(reference.document_id)
+        if document is None or document.case_id != cleaned_case_id:
+            raise DataValidationError(
+                f"Evidence reference {reference.evidence_id!r} source document is missing "
+                "or belongs to another case."
+            )
+        if not hmac.compare_digest(document.sha256, reference.content_sha256):
+            raise DataValidationError(
+                f"Evidence reference {reference.evidence_id!r} content_sha256 does not match "
+                "the persisted source document."
+            )
+
+        provenance = parse_json_object_or_array(
+            evidence.provenance_json,
+            field_name=f"evidence[{evidence.evidence_id}].provenance_json",
+        )
+        if not isinstance(provenance, dict):
+            raise DataValidationError(
+                f"Evidence reference {reference.evidence_id!r} provenance must be a JSON object."
+            )
+        if provenance.get("source_label") != reference.source_label:
+            raise DataValidationError(
+                f"Evidence reference {reference.evidence_id!r} source_label does not match storage."
+            )
+        if reference.source_label != document.filename:
+            raise DataValidationError(
+                f"Evidence reference {reference.evidence_id!r} source_label does not match "
+                "the source document filename."
+            )
+        if provenance.get("locator") != reference.locator:
+            raise DataValidationError(
+                f"Evidence reference {reference.evidence_id!r} locator does not match storage."
+            )
+
+        normalized = parse_json_object_or_array(
+            evidence.normalized_payload_json,
+            field_name=f"evidence[{evidence.evidence_id}].normalized_payload_json",
+        )
+        if not isinstance(normalized, dict):
+            raise DataValidationError(
+                f"Evidence reference {reference.evidence_id!r} normalized payload "
+                "must be an object."
+            )
+
+        # "lot" is the current normalizer's established field; "batch_id" is the
+        # canonical field for new normalized records. Conflicting aliases fail closed.
+        observed_batches = [
+            normalized[key]
+            for key in ("batch_id", "lot")
+            if key in normalized
+        ]
+        batch_matches = bool(observed_batches) and all(
+            isinstance(value, str) and hmac.compare_digest(value, action.target_batch_id)
+            for value in observed_batches
+        )
+        facility_value = normalized.get("facility_id")
+        facility_matches = (
+            isinstance(facility_value, str)
+            and hmac.compare_digest(facility_value, action.target_facility_id)
+        )
+        if batch_matches and facility_matches:
+            supporting_reference_found = True
+
+    if not supporting_reference_found:
+        raise DataValidationError(
+            f"Containment action {action.action_key!r} has valid source references, "
+            "but none directly proves the target batch/facility relationship. "
+            "A single normalized evidence row must contain matching 'batch_id' or 'lot' "
+            "and 'facility_id' fields."
+        )
 
 
 def compute_evidence_snapshot_sha256(

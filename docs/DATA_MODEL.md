@@ -18,8 +18,10 @@ Use standard-library `sqlite3`; enable foreign keys on every connection. Use tra
 - **containment_tasks:** task_id PK, plan_id FK, action_key UNIQUE, target_batch_id, target_facility_id, quantity_text nullable, unit nullable, status, created_at, created_by.
 - **tool_invocations:** invocation_id PK, investigation_id FK, tool_name, input_sha256, output_sha256, status, started_at, finished_at, error_code.
 - **schema_migrations:** version PK, applied_at, description.
+- **audit_events:** append-only SQLite source-of-truth ledger with a monotonic sequence, immutable event fields, previous_hash, and event_hash; task and event are committed in one transaction.
+- **plan_verifications:** append-only deterministic verification attestations bound to plan_id, plan_sha256, evidence_snapshot_sha256, verifier_version, result, report_json, report_sha256, and verified_at.
 
-Indexes: evidence_records(case_id,record_type), plans(investigation_id,version), approvals(plan_id,decided_at), containment_tasks(plan_id), tool_invocations(investigation_id,started_at).
+Indexes: evidence_records(case_id,record_type), plans(investigation_id,version), approvals(plan_id,decided_at), containment_tasks(plan_id), tool_invocations(investigation_id,started_at), audit_events(plan_id,sequence).
 
 ## Integrity rules
 - `PRAGMA foreign_keys=ON`; configure busy timeout; validate WAL on target Windows laptop.
@@ -29,6 +31,14 @@ Indexes: evidence_records(case_id,record_type), plans(investigation_id,version),
 - Store file path + SHA, not uploaded binaries, in DB.
 - Numbered migrations tested from empty DB and previous version.
 - Quantity and unit inseparable; unknown is NULL, not zero; incompatible units never aggregate.
+
+### Executable containment provenance
+- Every `HOLD_TASK` or `QUARANTINE_TASK` action must carry one or more typed `EvidenceReference` objects; bare evidence IDs are not accepted.
+- A reference must resolve to an evidence row in the same case and bind the exact evidence ID, record type, document ID, source label, locator, and source-document SHA-256.
+- For a local containment task, at least one referenced normalized evidence row must directly contain both the target batch/lot (`batch_id` or the existing `lot` field) and the exact `facility_id`. These identifiers must occur together in the same row; separate unrelated records, fuzzy matches, and inferred graph paths do not establish this direct provenance requirement.
+- A source-backed reference is required for execution even though `EvidenceReference.document_id` is optional in the general domain contract. Records without a source document remain usable for investigation but cannot authorize a containment task.
+- Quantity provenance is not inferred from a generic `quantity_text` field: receipt quantity is not necessarily current on-hand quantity. Any operational quantity used for a task must be established by the separate deterministic impact calculation and remain covered by the approved plan/evidence snapshot.
+- Provenance is re-read and validated inside the same SQLite transaction as execution authorization. Any missing, mismatched, cross-case, stale, or unsupported reference fails closed.
 
 ## Enums
 EvidenceStatus: CONFIRMED, POTENTIAL, CONFLICTING, MISSING, UNRESOLVED.
@@ -45,3 +55,21 @@ ToolStatus: STARTED, SUCCEEDED, FAILED, TIMED_OUT.
 - **ApprovalRequest:** approval_id, plan_id, plan_sha256, evidence_snapshot_sha256, approver_id, decision, reason?.
 
 Trust-boundary models forbid unknown fields and preserve original values.
+
+
+## Audit persistence and JSONL projection
+- A successful local containment task and its `audit_events` row are inserted and read back inside the same SQLite transaction. Failure to insert/read back the audit event rolls back task creation.
+- The SQLite audit ledger is authoritative and append-only; database triggers reject UPDATE and DELETE.
+- Each audit event is canonicalized and SHA-256 chained to the preceding event. The first event uses a 64-character zero genesis hash.
+- `data/runtime/audit/events.jsonl` is a durable projection of the SQLite ledger, not a second transactional database. The projection is checked against the authoritative ledger and read back after atomic replacement.
+- A missing or valid shorter JSONL prefix can be reconstructed from SQLite after interruption. A malformed, reordered, extra, or divergent existing event is treated as tampering and blocks success; it is not silently overwritten.
+- If the SQLite transaction commits but JSONL projection persistence/read-back fails, the API raises and does not report task creation as successful. The committed SQLite event remains available for recovery.
+- When a caller supplies an outer SQLite transaction, JSONL projection is deferred until that transaction is committed; the task and audit row remain in the caller's transaction boundary.
+
+
+## Deterministic verification attestation
+- Plans are created with a non-PASSED status. `PlanRepository.create` rejects caller-supplied `PASSED`.
+- Only `StorageContext.verification.verify_plan(plan_id)` runs the fixed deterministic verifier and may persist a `PASSED` result.
+- The verifier validates the persisted plan hash, latest plan version, live evidence snapshot, action schema, executable-action source provenance, and exact decimal quantity/unit representation.
+- Each verification attempt appends an immutable `plan_verifications` record with a verifier version and canonical report hash. The latest attestation must be `PASSED` and match the exact current plan/evidence hashes before approval or execution.
+- A string status update, a forged `PlanRecord`, or a stale verification attestation cannot authorize approval or execution. Direct SQL access by a fully privileged process remains outside an in-process Python security boundary.

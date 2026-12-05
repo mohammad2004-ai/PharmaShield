@@ -60,7 +60,7 @@ def test_default_runtime_path_bootstrap_from_empty_directory(
     health = ctx.db.verify_connection()
     assert health.wal_verified is True
     assert health.foreign_keys_enabled is True
-    assert [m.version for m in ctx.migrations.get_applied_migrations()] == [1]
+    assert [m.version for m in ctx.migrations.get_applied_migrations()] == [1, 2, 3]
 
 
 def test_nested_savepoint_and_outer_rollback_behavior(tmp_path: Path) -> None:
@@ -154,8 +154,11 @@ def test_repository_update_and_query_methods_coverage(tmp_path: Path) -> None:
             document_id=doc.document_id,
             record_type="inventory_balance",
             original_payload_json={"qty": "10 cartons"},
-            normalized_payload_json={"quantity_text": "10", "unit": "cartons"},
-            provenance_json={"sheet": "Balances", "row": 5},
+            normalized_payload_json={
+                "batch_id": "LOT-X", "lot": "LOT-X", "facility_id": "FAC-1",
+                "quantity_text": "10", "unit": "cartons",
+            },
+            provenance_json={"source_label": doc.filename, "locator": "Balances!row:5"},
             created_at=now,
         )
     )
@@ -194,6 +197,14 @@ def test_repository_update_and_query_methods_coverage(tmp_path: Path) -> None:
                 "target_facility_id": "FAC-1",
                 "quantity_text": "10",
                 "unit": "cartons",
+                "evidence_refs": [{
+                    "evidence_id": ev.evidence_id,
+                    "document_id": doc.document_id,
+                    "record_type": ev.record_type,
+                    "source_label": doc.filename,
+                    "locator": "Balances!row:5",
+                    "content_sha256": doc.sha256,
+                }],
             }
         ]
     }
@@ -209,7 +220,10 @@ def test_repository_update_and_query_methods_coverage(tmp_path: Path) -> None:
             created_at=now,
         )
     )
-    verified_plan = ctx.plans.update_verification_status(plan.plan_id, "PASSED")
+    verification = ctx.verification.verify_plan(plan.plan_id)
+    assert verification.result == "PASSED"
+    verified_plan = ctx.plans.get_by_id(plan.plan_id)
+    assert verified_plan is not None
     assert verified_plan.verification_status == "PASSED"
     assert (
         ctx.plans.get_by_investigation_and_version(inv.investigation_id, 1)
