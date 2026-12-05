@@ -81,19 +81,30 @@ def _seed_approved_passed_plan(
             updated_at=ts,
         )
     )
+    source_doc = ctx.source_documents.create(
+        SourceDocumentRecord(
+            document_id=f"doc-v4-{suffix}",
+            case_id=case.case_id,
+            source_type="synthetic_csv",
+            source_uri="data/scenarios/fixture.csv",
+            filename="fixture.csv",
+            sha256=sha256_text(f"fixture-v4-{suffix}"),
+            media_type="text/csv",
+            imported_at=ts,
+        )
+    )
     ctx.evidence_records.create(
         EvidenceRecord(
             evidence_id=f"ev-v4-{suffix}",
             case_id=case.case_id,
-            document_id=None,
+            document_id=source_doc.document_id,
             record_type="receipt",
-            original_payload_json={"lot": f"LOT-{suffix}", "qty": "25 boxes"},
+            original_payload_json={"lot": "LOT-1", "qty": "25 boxes"},
             normalized_payload_json={
-                "lot": f"LOT-{suffix}",
-                "quantity_text": "25",
-                "unit": "boxes",
+                "batch_id": "LOT-1", "lot": "LOT-1", "facility_id": "FAC-1",
+                "quantity_text": "25", "unit": "boxes",
             },
-            provenance_json={"source_label": "fixture.csv", "locator": "row:1"},
+            provenance_json={"source_label": source_doc.filename, "locator": "row:1"},
             created_at=ts,
         )
     )
@@ -118,6 +129,14 @@ def _seed_approved_passed_plan(
                 "target_facility_id": "FAC-1",
                 "quantity_text": "25",
                 "unit": "boxes",
+                "evidence_refs": [{
+                    "evidence_id": "ev-v4-" + suffix,
+                    "document_id": "doc-v4-" + suffix,
+                    "record_type": "receipt",
+                    "source_label": "fixture.csv",
+                    "locator": "row:1",
+                    "content_sha256": sha256_text(f"fixture-v4-{suffix}"),
+                }],
             }
         ]
     }
