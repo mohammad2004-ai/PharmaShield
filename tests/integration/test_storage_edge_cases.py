@@ -154,8 +154,11 @@ def test_repository_update_and_query_methods_coverage(tmp_path: Path) -> None:
             document_id=doc.document_id,
             record_type="inventory_balance",
             original_payload_json={"qty": "10 cartons"},
-            normalized_payload_json={"quantity_text": "10", "unit": "cartons"},
-            provenance_json={"sheet": "Balances", "row": 5},
+            normalized_payload_json={
+                "batch_id": "LOT-X", "lot": "LOT-X", "facility_id": "FAC-1",
+                "quantity_text": "10", "unit": "cartons",
+            },
+            provenance_json={"source_label": doc.filename, "locator": "Balances!row:5"},
             created_at=now,
         )
     )
@@ -194,6 +197,14 @@ def test_repository_update_and_query_methods_coverage(tmp_path: Path) -> None:
                 "target_facility_id": "FAC-1",
                 "quantity_text": "10",
                 "unit": "cartons",
+                "evidence_refs": [{
+                    "evidence_id": ev.evidence_id,
+                    "document_id": doc.document_id,
+                    "record_type": ev.record_type,
+                    "source_label": doc.filename,
+                    "locator": "Balances!row:5",
+                    "content_sha256": doc.sha256,
+                }],
             }
         ]
     }
