@@ -386,10 +386,10 @@ def test_only_passed_plan_with_authorized_human_approve_allows_task_creation(
         )
 
     # Update verification_status to exact PASSED
-    passed_plan = ctx.plans.update_verification_status(
-        plan.plan_id,
-        PLAN_VERIFICATION_PASSED_STATUS,
-    )
+    verification = ctx.verification.verify_plan(plan.plan_id)
+    assert verification.result == PLAN_VERIFICATION_PASSED_STATUS
+    passed_plan = ctx.plans.get_by_id(plan.plan_id)
+    assert passed_plan is not None
     assert passed_plan.verification_status == "PASSED"
 
     appr = gateway.submit_decision(
@@ -454,7 +454,8 @@ def test_plan_transition_from_passed_to_failed_invalidates_approval_and_blocks_t
     assert ctx.containment_tasks.list_by_plan(plan.plan_id) == []
 
     # Switching back to PASSED does NOT revive the invalidated approval; re-approval is required
-    ctx.plans.update_verification_status(plan.plan_id, "PASSED")
+    verification = ctx.verification.verify_plan(plan.plan_id)
+    assert verification.result == "PASSED"
     with pytest.raises(IntegrityViolationError, match="invalidated"):
         ctx.containment_tasks.create(
             _make_task(plan.plan_id, ts=now, suffix="revive-attempt"),
