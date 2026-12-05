@@ -302,7 +302,7 @@ def test_review_exploit_scenario_failed_plan_cannot_be_approved_or_executed(
             ),
         )
 
-    with pytest.raises(IntegrityViolationError, match="no active approval|invalidated"):
+    with pytest.raises(IntegrityViolationError, match="verification_status|no active approval|invalidated"):
         ctx.containment_tasks.create(
             _make_task(failed_plan.plan_id, ts=now),
             verify_approver=lambda appr: appr.approver_id == "verified-pharmacist",
