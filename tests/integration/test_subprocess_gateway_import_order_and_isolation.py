@@ -140,10 +140,11 @@ plan = ctx.plans.create(
             "case-sub-1"
         ),
         plan_sha256=sha256_canonical_json(payload),
-        verification_status="PASSED",
+        verification_status="PENDING",
         created_at=now,
     )
 )
+ctx.verification.verify_plan(plan.plan_id)
 
 fake_record = ApprovalRecord(
     approval_id="appr-forged-sub",
