@@ -12,16 +12,16 @@ from pharmashield.domain import (
     CaseRecord,
     CaseStatus,
     InvestigationRecord,
+    PlanImpactBinding,
     PlanRecord,
     SourceDocumentRecord,
     sha256_canonical_json,
     utc_now_iso,
 )
-from pharmashield.domain.inventory import PlanImpactBinding
-from pharmashield.ingestion import parse_inventory_balance_csv, parse_relationship_csv
+from pharmashield.ingestion.inventory_csv import parse_inventory_balance_csv
+from pharmashield.ingestion.trace_csv import parse_relationship_csv
 from pharmashield.services import InventoryReconciliationService
 from pharmashield.storage import initialize_database
-
 
 TRACE_CONTENT = (
     b"relationship_id,relationship_type,batch_id,from_node_type,from_node_id,"

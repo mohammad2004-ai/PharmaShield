@@ -6,16 +6,11 @@ import hashlib
 from pathlib import Path
 
 from pharmashield.config import StorageConfig
-from pharmashield.domain import (
-    CaseRecord,
-    CaseStatus,
-    SourceDocumentRecord,
-    utc_now_iso,
-)
-from pharmashield.ingestion import parse_inventory_balance_csv, parse_relationship_csv
+from pharmashield.domain import CaseRecord, CaseStatus, SourceDocumentRecord, utc_now_iso
+from pharmashield.ingestion.inventory_csv import parse_inventory_balance_csv
+from pharmashield.ingestion.trace_csv import parse_relationship_csv
 from pharmashield.services import InventoryReconciliationService
 from pharmashield.storage import initialize_database
-
 
 TRACE_HEADER = (
     b"relationship_id,relationship_type,batch_id,from_node_type,from_node_id,"
@@ -36,7 +31,7 @@ def _assess_case(
     trace_content = TRACE_HEADER + (
         "receipt-1,RECEIPT,LOT-1,SUPPLIER,SUP-1,FACILITY,FAC-1,"
         f"{trace_status},500,boxes\n"
-    ).encode("utf-8")
+    ).encode()
     if inventory_rows is None:
         inventory_rows = (
             b"balance-old,LOT-1,"

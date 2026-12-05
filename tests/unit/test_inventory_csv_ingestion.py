@@ -6,11 +6,9 @@ import hashlib
 
 import pytest
 
-from pharmashield.domain.models import SourceDocumentRecord
-from pharmashield.domain.utils import utc_now_iso
+from pharmashield.domain import SourceDocumentRecord, utc_now_iso
 from pharmashield.exceptions import DataValidationError
 from pharmashield.ingestion.inventory_csv import parse_inventory_balance_csv
-
 
 HEADER = (
     b"balance_id,batch_id,facility_id,observed_at,status,quantity_text,unit\n"
