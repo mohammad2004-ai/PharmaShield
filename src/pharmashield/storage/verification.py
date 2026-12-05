@@ -46,9 +46,9 @@ class PlanVerificationService:
         self.db = db
         self.plans = plans
 
-    def verify_plan(self, plan_id: str):
-        """Evaluate a persisted plan and append a signed-by-capability verification attestation."""
-        return execute_verified_plan_verification(self, plan_id)
+    def verify_plan(self, plan_id: str, *, conn: Any | None = None):
+        """Evaluate a persisted plan and append a sealed verification attestation."""
+        return execute_verified_plan_verification(self, plan_id, conn=conn)
 
     def _evaluate(
         self,
