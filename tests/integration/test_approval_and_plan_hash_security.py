@@ -98,15 +98,33 @@ def _setup_base_investigation(
             updated_at=ts,
         )
     )
+    source_doc = ctx.source_documents.create(
+        SourceDocumentRecord(
+            document_id=f"doc-{case_id}-1",
+            case_id=case.case_id,
+            source_type="synthetic_csv",
+            source_uri="data/scenarios/security_fixture.csv",
+            filename="security_fixture.csv",
+            sha256=sha256_text(f"security-fixture-{case_id}"),
+            media_type="text/csv",
+            imported_at=ts,
+        )
+    )
     ctx.evidence_records.create(
         EvidenceRecord(
             evidence_id=f"ev-{case_id}-1",
             case_id=case.case_id,
-            document_id=None,
+            document_id=source_doc.document_id,
             record_type="receipt",
             original_payload_json={"lot": "LOT-SEC-01", "qty": "20 boxes"},
-            normalized_payload_json={"lot": "LOT-SEC-01", "quantity_text": "20", "unit": "boxes"},
-            provenance_json={"source_label": "synth_fixture", "locator": "row:1"},
+            normalized_payload_json={
+                "batch_id": "LOT-SEC-01",
+                "lot": "LOT-SEC-01",
+                "facility_id": "FAC-SYNTH-01",
+                "quantity_text": "20",
+                "unit": "boxes",
+            },
+            provenance_json={"source_label": source_doc.filename, "locator": "row:1"},
             created_at=ts,
         )
     )
@@ -141,6 +159,14 @@ def _plan_payload(
                 "target_facility_id": "FAC-SYNTH-01",
                 "quantity_text": "20",
                 "unit": "boxes",
+                "evidence_refs": [{
+                    "evidence_id": "ev-case-sec-1-1",
+                    "document_id": "doc-case-sec-1-1",
+                    "record_type": "receipt",
+                    "source_label": "security_fixture.csv",
+                    "locator": "row:1",
+                    "content_sha256": sha256_text("security-fixture-case-sec-1"),
+                }],
             }
         ]
     }
