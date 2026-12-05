@@ -121,7 +121,6 @@ EXPECTED_INDEXES = {
     "idx_containment_tasks_plan",
     "idx_tool_invocations_investigation_started",
     "idx_audit_events_plan_sequence",
-    "idx_audit_events_plan_sequence",
 }
 
 
