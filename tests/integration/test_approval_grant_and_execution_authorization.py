@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -38,6 +39,25 @@ from pharmashield.storage._approval_grant import (
     ApprovalAuthorizationGrant,
     execute_verified_gateway_approval,
 )
+
+
+def _create_test_plan(
+    storage: StorageContext,
+    record: PlanRecord,
+    *,
+    conn: Any | None = None,
+) -> PlanRecord:
+    """Create a test plan and use the real verifier for any requested PASSED status."""
+    if record.verification_status == "PASSED":
+        pending_record = record.model_copy(update={"verification_status": "PENDING"})
+        created = storage.plans.create(pending_record, conn=conn)
+        storage.verification.verify_plan(created.plan_id, conn=conn)
+        verified = storage.plans.get_by_id(created.plan_id, conn=conn)
+        assert verified is not None
+        return verified
+    return storage.plans.create(record, conn=conn)
+
+
 
 
 class _RoleRegistryAuthorizer:
@@ -140,7 +160,7 @@ def _seed_approved_passed_plan(
             }
         ]
     }
-    plan = ctx.plans.create(
+    plan = _create_test_plan(ctx, 
         PlanRecord(
             plan_id=f"plan-v4-{suffix}",
             investigation_id=inv.investigation_id,
@@ -357,7 +377,7 @@ def _seed_passed_plan_for_grant_tests(
             }
         ]
     }
-    plan = ctx.plans.create(
+    plan = _create_test_plan(ctx, 
         PlanRecord(
             plan_id=f"plan-{suffix}",
             investigation_id=inv.investigation_id,
@@ -659,7 +679,7 @@ def test_15_grant_rejected_if_plan_or_evidence_changed_before_commit(tmp_path: P
             ],
             "v": 2,
         }
-        ctx.plans.create(
+        _create_test_plan(ctx, 
             PlanRecord(
                 plan_id="plan-v2",
                 investigation_id=inv.investigation_id,
