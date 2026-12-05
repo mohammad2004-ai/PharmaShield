@@ -1450,7 +1450,6 @@ class ContainmentTaskRepository(BaseRepository):
         super().__init__(db_manager)
         self._audit_logs = audit_logs
 
-
     @staticmethod
     def _from_row(row: sqlite3.Row) -> ContainmentTaskRecord:
         return ContainmentTaskRecord(
@@ -1490,13 +1489,6 @@ class ContainmentTaskRepository(BaseRepository):
                 task=record,
                 conn=tx,
             )
-            existing = self.get_by_action_key(record.action_key, conn=tx)
-            if existing is not None:
-                raise IntegrityViolationError(
-                    f"Containment action {record.action_key!r} already has task "
-                    f"{existing.task_id!r}; idempotent replay must use the original task record."
-                )
-
             self._execute_write(
                 """
                 INSERT INTO containment_tasks (
