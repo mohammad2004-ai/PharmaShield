@@ -54,6 +54,18 @@ ToolStatus: STARTED, SUCCEEDED, FAILED, TIMED_OUT.
 - **ImpactLine:** batch_id, facility_id, exact unit partition, confirmed_quantity_text?, potential_quantity_text?, unknown_quantity flag, unknown contribution count, evidence_refs[], unknown_evidence_refs[].
 - **ImpactAssessment:** calculator_version, input SHA-256, assessment SHA-256, contribution count, and deterministic impact lines.
 
+### openFDA Drug Enforcement recall ingestion
+
+The recall adapter consumes a saved UTF-8 JSON response from the openFDA `drug/enforcement` endpoint. The persisted SourceDocumentRecord must use source_type `openfda_drug_enforcement_json` and a JSON media type. The adapter verifies exact response bytes against the source document SHA-256, rejects duplicate JSON keys, malformed envelopes, invalid dates, wrong-case documents, and oversized responses, then persists one `recall_product` EvidenceRecord per result inside one SQLite transaction.
+
+A product-level result requires `event_id` and `product_description`; `recall_number` is optional. FDA fields such as `classification`, `status`, `recalling_firm`, `reason_for_recall`, `product_quantity`, `recall_initiation_date`, `report_date`, `distribution_pattern`, and `code_info` are preserved as reported values. FDA dates are normalized to ISO-8601 dates in the normalized payload; the original product result is retained in original_payload_json. Product quantity remains a descriptive recall-field string and is never converted into local inventory.
+
+Only explicit Lot/Lots/Batch/Batches labels in `code_info` are used to extract literal lot candidate tokens. Tokens and ranges are preserved exactly; ranges are not expanded and no fuzzy matching is performed. Each resulting `RecallLotCandidate` remains `POTENTIAL`, carries an excerpt and source SHA-256 reference, and is not eligible to confirm an inventory trace. A human/source review and independent same-batch trace evidence are required before any candidate can be treated as a confirmed investigation match.
+
+The service is idempotent for an exact replay of the same source document and result records. A partial or conflicting replay is rejected rather than filling missing rows silently. It can rebuild candidate views from persisted SQLite evidence and validates that the persisted normalized projection matches deterministic reconstruction.
+
+**Source limitations:** The official [openFDA Drug Enforcement API](https://open.fda.gov/apis/drug/enforcement/) is derived from FDA's Recall Enterprise System and is updated weekly. FDA states that the reported status is not updated after classification and warns against using this dataset alone for public alerts or recall lifecycle tracking. PharmaShield therefore treats `status` as a reported snapshot only; it is not a live lifecycle signal. This import adapter does not fetch the endpoint over HTTP and does not issue alerts.
+
 ### Canonical inventory-balance CSV ingestion
 
 The inventory adapter accepts UTF-8 CSV with exactly these columns: balance_id, batch_id, facility_id, observed_at, status, quantity_text, unit. The source document SHA-256 is verified before parsing. The parser is all-or-nothing and records each row as a same-case inventory_balance EvidenceRecord with the original row, normalized UTC observation time, exact source filename, and row locator. Quantity and unit may both be blank to represent an unknown amount; a partial pair is rejected.
