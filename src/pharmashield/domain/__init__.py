@@ -136,6 +136,7 @@ __all__ = [
     "TraceGraph",
     "TraceNode",
     "TracePath",
+    "TraceResult",
     "TraceUnresolvedRelationship",
     "ToolInvocationRecord",
     "ToolStatus",
