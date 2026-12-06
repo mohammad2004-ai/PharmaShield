@@ -39,12 +39,24 @@ class SAGSettings(BaseModel):
     language: str = "en"
     strategy: str = "full_expand"
 
-    @field_validator("language", "strategy")
+    @field_validator("language")
     @classmethod
-    def _required_text(cls, value: str) -> str:
+    def _required_language(cls, value: str) -> str:
         if not value.strip():
-            raise ValueError("SAG language and strategy must not be empty.")
+            raise ValueError("SAG language must not be empty.")
         return value.strip()
+
+    @field_validator("strategy")
+    @classmethod
+    def _supported_strategy(cls, value: str) -> str:
+        supported = {
+            "vector", "atomic", "full_expand", "pruned_expand_llm",
+            "pruned_expand_rerank", "pruned_expand_rff", "pruned_expand_jev",
+        }
+        normalized = value.strip()
+        if normalized not in supported:
+            raise ValueError("Unsupported SAG retrieval strategy.")
+        return normalized
 
     @classmethod
     def from_env(cls, env_map: dict[str, str] | None = None) -> SAGSettings:
@@ -99,7 +111,7 @@ class SAGEvidenceRetriever:
         key = hashlib.sha256(case_id.encode("utf-8")).hexdigest()
         return self._settings.index_path / key
 
-    def _engine_config(self):
+    def _engine_config(self, case_id: str):
         if (
             self._ollama_settings.chat_model is None
             or self._ollama_settings.embedding_model is None
@@ -119,7 +131,7 @@ class SAGEvidenceRetriever:
         openai_base_url = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
         return EngineConfig(
             storage_mode="normal",
-            data_dir=str(self._settings.index_path),
+            data_dir=str(self._case_data_dir(case_id)),
             llm=LLMConfig(
                 api_key="ollama",
                 base_url=openai_base_url,
@@ -258,7 +270,7 @@ class SAGEvidenceRetriever:
             from zleap.sag.pipeline import SearchOptions, SearchRequest, SearchScope
 
             data_source_id = self._data_source_id(query.case_id)
-            config = self._engine_config()
+            config = self._engine_config(query.case_id)
             scope = SearchScope(
                 data_source_ids=(data_source_id,),
                 source_ids=tuple(evidence_by_source_id),
@@ -359,7 +371,7 @@ class SAGEvidenceRetriever:
                 )
             from zleap.sag import DataEngine
 
-            async with DataEngine(self._engine_config()) as engine:
+            async with DataEngine(self._engine_config("__healthcheck__")) as engine:
                 await engine.start()
             return RetrievalHealth(
                 backend="sag",
