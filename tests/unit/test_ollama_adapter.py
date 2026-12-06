@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import httpx
@@ -31,8 +32,7 @@ def _settings(**overrides: object) -> OllamaSettings:
     return OllamaSettings(**values)
 
 
-@pytest.mark.asyncio
-async def test_chat_json_uses_local_endpoint_and_validates_output() -> None:
+def test_chat_json_uses_local_endpoint_and_validates_output() -> None:
     observed: list[dict[str, object]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -49,10 +49,12 @@ async def test_chat_json_uses_local_endpoint_and_validates_output() -> None:
         )
 
     adapter = OllamaAdapter(_settings(), transport=httpx.MockTransport(handler))
-    result = await adapter.chat_json(
-        system_prompt="Return only the requested schema.",
-        user_prompt="Review source-backed evidence.",
-        response_model=Summary,
+    result = asyncio.run(
+        adapter.chat_json(
+            system_prompt="Return only the requested schema.",
+            user_prompt="Review source-backed evidence.",
+            response_model=Summary,
+        )
     )
 
     assert result.status == "NEEDS_REVIEW"
@@ -62,22 +64,22 @@ async def test_chat_json_uses_local_endpoint_and_validates_output() -> None:
     assert observed[0]["format"] == Summary.model_json_schema()
 
 
-@pytest.mark.asyncio
-async def test_chat_json_rejects_invalid_model_output() -> None:
+def test_chat_json_rejects_invalid_model_output() -> None:
     def handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"message": {"content": '{"status": 4}'}})
 
     adapter = OllamaAdapter(_settings(), transport=httpx.MockTransport(handler))
     with pytest.raises(OllamaResponseError):
-        await adapter.chat_json(
-            system_prompt="system",
-            user_prompt="user",
-            response_model=Summary,
+        asyncio.run(
+            adapter.chat_json(
+                system_prompt="system",
+                user_prompt="user",
+                response_model=Summary,
+            )
         )
 
 
-@pytest.mark.asyncio
-async def test_embedding_uses_local_embed_endpoint() -> None:
+def test_embedding_uses_local_embed_endpoint() -> None:
     observed: list[dict[str, object]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -85,7 +87,7 @@ async def test_embedding_uses_local_embed_endpoint() -> None:
         return httpx.Response(200, json={"embeddings": [[0.1, 0.2, 0.3]]})
 
     adapter = OllamaAdapter(_settings(), transport=httpx.MockTransport(handler))
-    vector = await adapter.embed("synthetic evidence")
+    vector = asyncio.run(adapter.embed("synthetic evidence"))
 
     assert vector == [0.1, 0.2, 0.3]
     assert observed == [{"model": "nomic-embed-text", "input": "synthetic evidence"}]
@@ -108,12 +110,13 @@ def test_placeholder_models_are_treated_as_unconfigured() -> None:
     assert settings.embedding_model is None
 
 
-@pytest.mark.asyncio
-async def test_chat_json_requires_configured_model() -> None:
+def test_chat_json_requires_configured_model() -> None:
     adapter = OllamaAdapter(OllamaSettings(chat_model=None))
     with pytest.raises(OllamaConfigurationError):
-        await adapter.chat_json(
-            system_prompt="system",
-            user_prompt="user",
-            response_model=Summary,
+        asyncio.run(
+            adapter.chat_json(
+                system_prompt="system",
+                user_prompt="user",
+                response_model=Summary,
+            )
         )
