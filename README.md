@@ -146,3 +146,10 @@ The source data and synthetic operational records must be clearly distinguished 
 ## License
 
 No license has been selected yet. Until a license is added, all rights are reserved by default.
+
+Recall-to-supply-chain matching now correlates every literal FDA lot candidate with same-case
+relationship and inventory evidence using case-sensitive exact `batch_id` equality. Exact
+hits expose matched trace rows, conflicts, unresolved rows, and inventory balances with their
+source references; no-hit findings explicitly do not prove absence. Every finding stays
+POTENTIAL because an exact lot string alone does not establish local product identity. The
+matching service is read-only and runs against one SQLite read snapshot.

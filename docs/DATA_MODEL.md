@@ -130,3 +130,27 @@ Trust-boundary models forbid unknown fields and preserve original values.
 - The verifier validates the persisted plan hash, latest plan version, live evidence snapshot, action schema, executable-action source provenance, and exact decimal quantity/unit representation.
 - Each verification attempt appends an immutable `plan_verifications` record with a verifier version and canonical report hash. The latest attestation must be `PASSED` and match the exact current plan/evidence hashes before approval or execution.
 - A string status update, a forged `PlanRecord`, or a stale verification attestation cannot authorize approval or execution. Direct SQL access by a fully privileged process remains outside an in-process Python security boundary.
+
+
+### Recall-to-supply-chain candidate matching
+
+`RecallSupplyChainMatchingService.assess_case` reads recall products, source documents,
+relationship evidence, and inventory evidence inside one SQLite read transaction. It builds
+the recall view, deterministic trace graph, and latest-balance reconciliation from that same
+case snapshot, then compares each literal `code_info` candidate with local `batch_id`
+values using case-sensitive exact string equality only.
+
+The result distinguishes:
+- `EXACT_BATCH_ID_PRESENT`: the exact identifier appears in a same-case trace edge,
+  trace conflict/unresolved record, trace extraction issue, reconciled balance, or inventory
+  extraction issue. Matched records retain their source references and their own certainty.
+- `NO_EXACT_BATCH_ID_EVIDENCE`: no exact identifier was found in the current local evidence
+  snapshot. This is not proof that the batch is absent; source coverage may be incomplete.
+
+Case folding, punctuation stripping, substring/fuzzy matching, and lot-range expansion are
+not performed. Every recall-candidate finding remains `POTENTIAL`, even where a local
+inventory balance or trace edge is individually `CONFIRMED`. Exact batch identity alone does
+not establish product identity: a matching product code/NDC, manufacturer, or equivalent
+independent product-level corroboration is not yet available in the current normalized data
+contract. This stage is read-only and cannot create inventory changes, containment tasks,
+notifications, or public alerts.
