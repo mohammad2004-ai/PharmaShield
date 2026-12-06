@@ -102,4 +102,5 @@ class InvestigationSnapshot(BaseModel):
     deterministic_assessments: dict[str, Any] = Field(default_factory=dict)
     evidence_gaps: list[str] = Field(default_factory=list)
     conflicts: list[str] = Field(default_factory=list)
+    replan_queries: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
