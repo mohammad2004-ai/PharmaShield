@@ -106,6 +106,10 @@ class SQLiteEvidenceRetriever:
                 raise IntegrityViolationError(
                     f"Persisted evidence {record.evidence_id!r} contains invalid JSON."
                 ) from exc
+            if not isinstance(provenance, dict):
+                raise IntegrityViolationError(
+                    f"Persisted evidence {record.evidence_id!r} has invalid provenance shape."
+                )
 
             locator = provenance.get("locator")
             if not isinstance(locator, str) or not locator.strip():
