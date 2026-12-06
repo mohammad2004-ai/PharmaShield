@@ -9,7 +9,7 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 
 from pharmashield.agents.ollama_adapter import OllamaAdapter, OllamaConfigurationError
-from pharmashield.agents.replanning import ReplanSuggestion, ReplanningPolicy
+from pharmashield.agents.replanning import ReplanningPolicy, ReplanSuggestion
 from pharmashield.agents.state import (
     AgentAnalysis,
     InvestigationSnapshot,
