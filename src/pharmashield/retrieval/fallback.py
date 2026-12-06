@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pharmashield.retrieval.sag_adapter import SAGUnavailableError
 from pharmashield.retrieval.contracts import (
     EvidenceRetriever,
     IndexingResult,
@@ -30,7 +31,7 @@ class FallbackEvidenceRetriever:
             result = await self._primary.index_document(document)
             self._last_backend = "sag"
             return result
-        except Exception:
+        except SAGUnavailableError:
             # The SQLite adapter validates that the record is already persisted;
             # it does not write or mutate operational evidence.
             result = await self._fallback.index_document(document)
@@ -40,7 +41,7 @@ class FallbackEvidenceRetriever:
     async def retrieve(self, query: RetrievalQuery) -> list[RetrievedEvidence]:
         try:
             primary_results = await self._primary.retrieve(query)
-        except Exception:
+        except SAGUnavailableError:
             primary_results = []
         try:
             fallback_results = await self._fallback.retrieve(query)
