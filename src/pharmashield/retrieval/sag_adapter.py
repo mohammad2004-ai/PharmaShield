@@ -216,7 +216,7 @@ class SAGEvidenceRetriever:
                 ),
             )
             async with DataEngine(
-                self._engine_config(),
+                self._engine_config(document.case_id),
                 data_source_id=data_source_id,
             ) as engine:
                 result = await engine.process_source(request)
