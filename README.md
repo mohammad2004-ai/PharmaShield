@@ -116,17 +116,28 @@ python -m pharmashield.storage
 
 `python -m pharmashield.storage` initializes SQLite migrations (`[1, 2, 3]`), verifies WAL/foreign keys, and synchronizes the JSONL audit projection. Local Ollama and `zleap-sag` are optional for running the deterministic review UI; when unavailable, the console clearly displays degraded/offline fallback status.
 
-### 5. Run the Streamlit review application
+### 5. Run the Streamlit review application (Local-Only)
+
+> **Local-Only Security Notice:** This Streamlit review console displays recall evidence, response plans, approvals, and audit records without user authentication. It is strictly **Local-Only** (`127.0.0.1:8501`, enforced in `.streamlit/config.toml` and CLI flags). Do **not** bind it to `0.0.0.0` or expose it on a shared network or public server without an audited authentication and access-control boundary.
+
+Ensure storage has been explicitly initialized first (`python -m pharmashield.storage` in Step 4). The UI opens operational SQLite in strict **read-only** mode (`mode=ro`, `PRAGMA query_only=ON`) and never runs migrations or mutates `events.jsonl` during page loads or reruns.
 
 Launch the read-only investigation and evidence console from the repository root:
 
 ~~~powershell
 $env:PYTHONPATH = "src"
-streamlit run src/pharmashield/app/streamlit_app.py
+streamlit run src/pharmashield/app/streamlit_app.py --server.address 127.0.0.1 --server.port 8501
 ~~~
 
-The Streamlit console renders six sections backed strictly by `AppSettings.from_env()`, `StorageContext`, and PharmaShield's deterministic services:
-- **Overview & Cases:** runtime/DB/audit integrity diagnostics and persisted recall cases (empty DB initializes cleanly without errors).
+Verify on Windows that Streamlit is listening exclusively on `127.0.0.1:8501`:
+
+~~~powershell
+Get-NetTCPConnection -LocalPort 8501 -State Listen |
+    Format-Table LocalAddress, LocalPort, State, OwningProcess
+~~~
+
+The Streamlit console renders six sections backed strictly by `AppSettings.from_env()`, read-only `StorageContext`, and PharmaShield's deterministic services:
+- **Overview & Cases:** runtime/DB/audit integrity diagnostics (non-mutating SQLite + JSONL verification) and persisted recall cases.
 - **Recall Intelligence:** openFDA snapshot warnings, product-level recall metadata, and `POTENTIAL` literal `code_info` lot candidates.
 - **Evidence & Traceability:** source documents, raw/normalized evidence summary, separated `CONFIRMED` vs `POTENTIAL` trace edges, conflicts, unresolved/missing edges, and read-only path queries.
 - **Inventory & Impact:** verbatim reconciled point-in-time balances and `calculate_impact` totals (`None` unknown quantities kept distinct from `"0"`).

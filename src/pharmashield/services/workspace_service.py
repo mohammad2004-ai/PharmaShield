@@ -65,6 +65,7 @@ class RuntimeStatusSnapshot(BaseModel):
     env: str
     db_target: str
     audit_path: str
+    read_only_storage: bool
     journal_mode: str
     wal_verified: bool
     foreign_keys_enabled: bool
@@ -204,12 +205,42 @@ class ApplicationWorkspaceService:
         self._env_map = dict(env_map) if env_map is not None else dict(os.environ)
 
     @classmethod
+    def cache_key_from_env(
+        cls,
+        env_map: Mapping[str, str] | None = None,
+    ) -> tuple[str, str, str, bool, int, str, str, str, str, str]:
+        """Build a deterministic cache key for reusing read-only UI resources."""
+        raw_env = (
+            dict(os.environ)
+            if env_map is None
+            else {str(k): str(v) for k, v in env_map.items()}
+        )
+        settings = AppSettings.from_env(raw_env)
+        return (
+            settings.env,
+            settings.storage.resolved_db_target(),
+            str(settings.storage.resolved_audit_path()),
+            settings.storage.require_wal,
+            settings.storage.busy_timeout_ms,
+            (raw_env.get("RETRIEVAL_BACKEND") or "").strip(),
+            (raw_env.get("SAG_INDEX_PATH") or "").strip(),
+            (raw_env.get("OLLAMA_BASE_URL") or "").strip(),
+            (raw_env.get("OLLAMA_CHAT_MODEL") or "").strip(),
+            (raw_env.get("OLLAMA_EMBEDDING_MODEL") or "").strip(),
+        )
+
+    @classmethod
     def from_env(
         cls,
         env_map: Mapping[str, str] | None = None,
     ) -> ApplicationWorkspaceService:
-        """Bootstrap AppSettings and StorageContext from environment configuration."""
-        from pharmashield.storage.repositories import initialize_database
+        """Open an already-initialized operational database in strict read-only mode.
+
+        Storage initialization (`python -m pharmashield.storage`) must be performed
+        explicitly beforehand; this UI/read entrypoint never runs migrations, creates
+        database directories/files, or mutates `events.jsonl`.
+        """
+        from pharmashield.storage.repositories import open_readonly_storage
 
         raw_env = (
             dict(os.environ)
@@ -217,7 +248,7 @@ class ApplicationWorkspaceService:
             else {str(k): str(v) for k, v in env_map.items()}
         )
         settings = AppSettings.from_env(raw_env)
-        storage = initialize_database(settings.storage)
+        storage = open_readonly_storage(settings.storage)
         return cls(storage, settings=settings, env_map=raw_env)
 
     @property
@@ -231,10 +262,11 @@ class ApplicationWorkspaceService:
         return self._settings
 
     def _safe_list_audit_events(self) -> tuple[list[AuditEventRecord], str | None]:
+        """Verify SQLite audit chain and JSONL projection without modifying files."""
         events: list[AuditEventRecord] = []
         try:
             events = self._storage.audit_logs.list_events()
-            self._storage.audit_logs.sync_jsonl()
+            self._storage.audit_logs.verify_jsonl_projection()
         except (AuditIntegrityError, AuditPersistenceError, PharmaShieldError) as exc:
             return events, f"{type(exc).__name__}: {exc}"
         return events, None
@@ -287,6 +319,7 @@ class ApplicationWorkspaceService:
             env=self._settings.env,
             db_target=health.db_target,
             audit_path=str(self._storage.db.config.resolved_audit_path()),
+            read_only_storage=self._storage.db.read_only,
             journal_mode=health.journal_mode,
             wal_verified=health.wal_verified,
             foreign_keys_enabled=health.foreign_keys_enabled,

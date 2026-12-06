@@ -296,6 +296,8 @@ def _seed_populated_workspace(tmp_path: Path) -> tuple[Path, Path, str]:
 def test_workspace_service_bootstraps_cleanly_on_empty_database(tmp_path: Path) -> None:
     db_path = tmp_path / "empty.db"
     audit_path = tmp_path / "audit" / "events.jsonl"
+    initialize_database(StorageConfig(db_path=db_path, audit_path=audit_path))
+
     service = ApplicationWorkspaceService.from_env(
         {
             "PHARMASHIELD_ENV": "test",
@@ -308,6 +310,7 @@ def test_workspace_service_bootstraps_cleanly_on_empty_database(tmp_path: Path) 
     assert overview.cases == []
     assert overview.audit_events == []
     assert overview.runtime.env == "test"
+    assert overview.runtime.read_only_storage is True
     assert overview.runtime.total_cases == 0
     assert overview.runtime.audit_event_count == 0
     assert overview.runtime.audit_chain_valid is True
@@ -596,9 +599,10 @@ def test_streamlit_apptest_smoke_empty_and_populated_without_ollama_or_sag(
     ):
         monkeypatch.delenv(env_key, raising=False)
 
-    # 1. Smoke test on empty database
+    # 1. Smoke test on explicitly initialized empty database
     empty_db = tmp_path / "smoke-empty.db"
     empty_audit = tmp_path / "smoke-empty-audit" / "events.jsonl"
+    initialize_database(StorageConfig(db_path=empty_db, audit_path=empty_audit))
     monkeypatch.setenv("PHARMASHIELD_ENV", "test")
     monkeypatch.setenv("PHARMASHIELD_DB_PATH", str(empty_db))
     monkeypatch.setenv("PHARMASHIELD_AUDIT_PATH", str(empty_audit))
@@ -624,3 +628,209 @@ def test_streamlit_apptest_smoke_empty_and_populated_without_ollama_or_sag(
     assert any("Read-Only Review Boundary" in item.value for item in populated_app.warning)
     assert len(populated_app.button) == 3
     assert all(btn.disabled for btn in populated_app.button)
+
+
+def test_local_only_streamlit_config_and_launch_command_guardrail() -> None:
+    import tomllib
+
+    from pharmashield.app.__main__ import LOCAL_ONLY_LAUNCH_COMMAND
+
+    repo_root = Path(__file__).resolve().parents[2]
+    config_path = repo_root / ".streamlit" / "config.toml"
+    assert config_path.is_file(), "Missing .streamlit/config.toml local-only configuration."
+
+    parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    server = parsed.get("server")
+    assert isinstance(server, dict), "Missing [server] section in .streamlit/config.toml."
+    assert server.get("address") == "127.0.0.1"
+    assert server.get("port") == 8501
+    assert "--server.address 127.0.0.1" in LOCAL_ONLY_LAUNCH_COMMAND
+    assert "--server.port 8501" in LOCAL_ONLY_LAUNCH_COMMAND
+
+
+def test_readonly_ui_never_auto_creates_missing_db_or_directories(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    from pharmashield.exceptions import DatabaseConnectionError
+
+    missing_dir = tmp_path / "uninitialized_dir"
+    missing_db = missing_dir / "pharmashield.db"
+    missing_audit = missing_dir / "audit" / "events.jsonl"
+
+    with pytest.raises(DatabaseConnectionError, match="python -m pharmashield.storage"):
+        ApplicationWorkspaceService.from_env(
+            {
+                "PHARMASHIELD_ENV": "test",
+                "PHARMASHIELD_DB_PATH": str(missing_db),
+                "PHARMASHIELD_AUDIT_PATH": str(missing_audit),
+            }
+        )
+    assert not missing_dir.exists()
+    assert not missing_db.exists()
+
+    app_entrypoint = (
+        Path(__file__).resolve().parents[2]
+        / "src"
+        / "pharmashield"
+        / "app"
+        / "streamlit_app.py"
+    )
+    monkeypatch.setenv("PHARMASHIELD_ENV", "test")
+    monkeypatch.setenv("PHARMASHIELD_DB_PATH", str(missing_db))
+    monkeypatch.setenv("PHARMASHIELD_AUDIT_PATH", str(missing_audit))
+
+    app = AppTest.from_file(str(app_entrypoint), default_timeout=15)
+    app.run()
+    assert not app.exception
+    assert any("python -m pharmashield.storage" in item.value for item in app.error)
+    assert not missing_dir.exists()
+    assert not missing_db.exists()
+
+
+def test_streamlit_reruns_never_run_migrations_or_sync_jsonl_and_preserve_data(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    import pharmashield.storage.repositories as repo_mod
+    from pharmashield.storage.audit import AuditLogRepository
+    from pharmashield.storage.migrations import MigrationRunner
+
+    db_path, audit_path, case_id = _seed_populated_workspace(tmp_path)
+    original_audit_bytes = audit_path.read_bytes()
+
+    def _forbid_migrate(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("migrations.migrate() must never run during UI read/rerun.")
+
+    def _forbid_sync_jsonl(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("audit_logs.sync_jsonl() must never run during UI read/rerun.")
+
+    open_calls = 0
+    real_open_ro = repo_mod.open_readonly_storage
+
+    def _counting_open_ro(*args: object, **kwargs: object) -> object:
+        nonlocal open_calls
+        open_calls += 1
+        return real_open_ro(*args, **kwargs)
+
+    monkeypatch.setattr(MigrationRunner, "migrate", _forbid_migrate)
+    monkeypatch.setattr(AuditLogRepository, "sync_jsonl", _forbid_sync_jsonl)
+    monkeypatch.setattr(repo_mod, "open_readonly_storage", _counting_open_ro)
+    monkeypatch.setenv("PHARMASHIELD_ENV", "test")
+    monkeypatch.setenv("PHARMASHIELD_DB_PATH", str(db_path))
+    monkeypatch.setenv("PHARMASHIELD_AUDIT_PATH", str(audit_path))
+
+    app_entrypoint = (
+        Path(__file__).resolve().parents[2]
+        / "src"
+        / "pharmashield"
+        / "app"
+        / "streamlit_app.py"
+    )
+    app = AppTest.from_file(str(app_entrypoint), default_timeout=15)
+    app.run()
+    assert not app.exception
+    # Simulate multiple user reruns / widget interactions
+    app.run()
+    app.run()
+    assert not app.exception
+
+    # Service resource cached across reruns; zero migrations or JSONL writes occurred
+    assert open_calls == 1
+    assert audit_path.read_bytes() == original_audit_bytes
+
+    # Verify DB records are completely unchanged
+    service = ApplicationWorkspaceService.from_env(
+        {
+            "PHARMASHIELD_ENV": "test",
+            "PHARMASHIELD_DB_PATH": str(db_path),
+            "PHARMASHIELD_AUDIT_PATH": str(audit_path),
+        }
+    )
+    snap = service.load_case_workspace(case_id)
+    assert len(snap.source_documents) == 3
+    assert len(snap.investigations) == 1
+    assert len(snap.investigations[0].plans[0].approvals) == 1
+    assert len(snap.investigations[0].plans[0].containment_tasks) == 1
+    assert len(snap.case_audit_events) == 1
+
+
+def test_audit_projection_tampering_and_truncation_detected_without_auto_repair(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    db_path, audit_path, _ = _seed_populated_workspace(tmp_path)
+    env_map = {
+        "PHARMASHIELD_ENV": "test",
+        "PHARMASHIELD_DB_PATH": str(db_path),
+        "PHARMASHIELD_AUDIT_PATH": str(audit_path),
+    }
+
+    # 1. Truncate events.jsonl to empty (shorter valid prefix) — must FAIL, never auto-repair
+    audit_path.write_bytes(b"")
+    service = ApplicationWorkspaceService.from_env(env_map)
+    runtime_empty = service.get_runtime_status()
+    assert runtime_empty.audit_chain_valid is False
+    assert runtime_empty.audit_chain_error is not None
+    assert "AuditIntegrityError" in runtime_empty.audit_chain_error
+    assert audit_path.read_bytes() == b""
+
+    # 2. Tamper events.jsonl with corrupted JSON — must FAIL and keep tampered bytes untouched
+    tampered_bytes = b'{"tampered": true}\n'
+    audit_path.write_bytes(tampered_bytes)
+    runtime_tampered = service.get_runtime_status()
+    assert runtime_tampered.audit_chain_valid is False
+    assert runtime_tampered.audit_chain_error is not None
+    assert audit_path.read_bytes() == tampered_bytes
+
+    app_entrypoint = (
+        Path(__file__).resolve().parents[2]
+        / "src"
+        / "pharmashield"
+        / "app"
+        / "streamlit_app.py"
+    )
+    monkeypatch.setenv("PHARMASHIELD_ENV", "test")
+    monkeypatch.setenv("PHARMASHIELD_DB_PATH", str(db_path))
+    monkeypatch.setenv("PHARMASHIELD_AUDIT_PATH", str(audit_path))
+    app = AppTest.from_file(str(app_entrypoint), default_timeout=15)
+    app.run()
+    assert not app.exception
+    assert any("Audit ledger/projection verification failed" in item.value for item in app.error)
+    assert audit_path.read_bytes() == tampered_bytes
+
+    # 3. Delete events.jsonl while SQLite has committed events — must FAIL without recreating file
+    audit_path.unlink()
+    runtime_missing = service.get_runtime_status()
+    assert runtime_missing.audit_chain_valid is False
+    assert runtime_missing.audit_chain_error is not None
+    assert not audit_path.exists()
+
+
+def test_readonly_connection_blocks_direct_writes_and_journal_mutation(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path, audit_path, _ = _seed_populated_workspace(tmp_path)
+    service = ApplicationWorkspaceService.from_env(
+        {
+            "PHARMASHIELD_ENV": "test",
+            "PHARMASHIELD_DB_PATH": str(db_path),
+            "PHARMASHIELD_AUDIT_PATH": str(audit_path),
+        }
+    )
+    assert service.storage.db.read_only is True
+
+    with service.storage.db.connection() as conn:
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute(
+                "INSERT INTO cases (case_id, title, status, created_at, updated_at) "
+                "VALUES ('c-ro', 'blocked', 'NEW', '2026-12-06T00:00:00Z', '2026-12-06T00:00:00Z');"
+            )
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute("PRAGMA journal_mode = delete;")

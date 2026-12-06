@@ -61,6 +61,7 @@ def _render_overview_tab(overview: WorkspaceOverview) -> None:
                     [
                         f"db_target: {runtime.db_target}",
                         f"audit_path: {runtime.audit_path}",
+                        f"read_only_storage: {runtime.read_only_storage}",
                         f"sqlite_version: {runtime.sqlite_version}",
                         f"journal_mode: {runtime.journal_mode}",
                         f"wal_verified: {runtime.wal_verified}",
@@ -634,6 +635,15 @@ def _render_review_and_audit_tab(
             )
 
 
+@st.cache_resource
+def _get_cached_workspace_service(
+    cache_key: tuple[str, str, str, bool, int, str, str, str, str, str],
+) -> ApplicationWorkspaceService:
+    """Reuse one read-only ApplicationWorkspaceService across Streamlit reruns."""
+    del cache_key
+    return ApplicationWorkspaceService.from_env()
+
+
 def render_application(service: ApplicationWorkspaceService | None = None) -> None:
     """Render the PharmaShield AI Streamlit review console."""
     st.set_page_config(
@@ -642,12 +652,16 @@ def render_application(service: ApplicationWorkspaceService | None = None) -> No
     )
     st.title("PharmaShield AI — Recall Investigation & Evidence Review")
     st.caption(
-        "Local-First Deterministic Review Console | "
+        "Local-Only Deterministic Review Console (127.0.0.1) | "
         "Strictly Read-Only (No Approvals / No Execution)"
     )
 
     try:
-        active_service = service or ApplicationWorkspaceService.from_env()
+        if service is not None:
+            active_service = service
+        else:
+            cache_key = ApplicationWorkspaceService.cache_key_from_env()
+            active_service = _get_cached_workspace_service(cache_key)
         overview = active_service.get_overview()
     except PharmaShieldError as exc:
         st.error(f"Application bootstrap failed ({type(exc).__name__}): {exc}")
