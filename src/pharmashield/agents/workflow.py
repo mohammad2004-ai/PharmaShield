@@ -18,7 +18,11 @@ from pharmashield.agents.state import (
 from pharmashield.domain.models import InvestigationRecord
 from pharmashield.domain.utils import utc_now_iso
 from pharmashield.exceptions import DataValidationError, IntegrityViolationError
-from pharmashield.retrieval.contracts import EvidenceRetriever, RetrievalQuery
+from pharmashield.retrieval.contracts import (
+    EvidenceRetriever,
+    ParsedEvidenceDocument,
+    RetrievalQuery,
+)
 from pharmashield.services.inventory_service import InventoryReconciliationService
 from pharmashield.services.recall_matching_service import RecallSupplyChainMatchingService
 from pharmashield.services.trace_service import TraceService
@@ -62,6 +66,7 @@ class InvestigationWorkflow:
     def _build_graph(self):
         builder = StateGraph(InvestigationState)
         builder.add_node("load_case", self._load_case)
+        builder.add_node("index_case_evidence", self._index_case_evidence)
         builder.add_node("retrieve_evidence", self._retrieve_evidence)
         builder.add_node("deterministic_assessment", self._deterministic_assessment)
         builder.add_node("analyze_evidence", self._analyze_evidence)
@@ -70,7 +75,8 @@ class InvestigationWorkflow:
         builder.add_node("finalize", self._finalize)
 
         builder.add_edge(START, "load_case")
-        builder.add_edge("load_case", "retrieve_evidence")
+        builder.add_edge("load_case", "index_case_evidence")
+        builder.add_edge("index_case_evidence", "retrieve_evidence")
         builder.add_edge("retrieve_evidence", "deterministic_assessment")
         builder.add_edge("deterministic_assessment", "analyze_evidence")
         builder.add_edge("analyze_evidence", "plan_retrieval")
@@ -173,6 +179,66 @@ class InvestigationWorkflow:
             "evidence_record_ids": [item.evidence_id for item in evidence],
             "evidence_gaps": list(dict.fromkeys(gaps)),
         }
+
+    async def _index_case_evidence(self, state: InvestigationState) -> dict[str, Any]:
+        """Index only persisted, same-case evidence with explicit source locators."""
+        case_id = state["case_id"]
+        documents = {
+            item.document_id: item
+            for item in self._storage.source_documents.list_by_case(case_id)
+        }
+        gaps = list(state.get("evidence_gaps", []))
+        skipped_without_locator = 0
+
+        for record in self._storage.evidence_records.list_by_case(case_id):
+            if record.document_id is None:
+                skipped_without_locator += 1
+                continue
+            document = documents.get(record.document_id)
+            if document is None or document.case_id != case_id:
+                raise IntegrityViolationError(
+                    f"Evidence {record.evidence_id!r} has no same-case source document."
+                )
+            try:
+                provenance = json.loads(record.provenance_json)
+                normalized = json.loads(record.normalized_payload_json)
+                original = json.loads(record.original_payload_json)
+            except (TypeError, ValueError) as exc:
+                raise IntegrityViolationError(
+                    f"Evidence {record.evidence_id!r} contains invalid persisted JSON."
+                ) from exc
+
+            locator = provenance.get("locator")
+            if not isinstance(locator, str) or not locator.strip():
+                skipped_without_locator += 1
+                continue
+            source_label = provenance.get("source_label")
+            if not isinstance(source_label, str) or not source_label.strip():
+                source_label = document.filename
+
+            parsed = ParsedEvidenceDocument(
+                case_id=case_id,
+                evidence_id=record.evidence_id,
+                document_id=document.document_id,
+                record_type=record.record_type,
+                source_label=source_label,
+                locator=locator,
+                source_sha256=document.sha256,
+                content=json.dumps(
+                    {"normalized": normalized, "original": original},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+            )
+            await self._retriever.index_document(parsed)
+
+        if skipped_without_locator:
+            gaps.append(
+                f"{skipped_without_locator} persisted evidence record(s) were not indexed "
+                "because a source document or locator was unavailable."
+            )
+        return {"evidence_gaps": list(dict.fromkeys(gaps))}
 
     async def _retrieve_evidence(self, state: InvestigationState) -> dict[str, Any]:
         case_id = state["case_id"]
