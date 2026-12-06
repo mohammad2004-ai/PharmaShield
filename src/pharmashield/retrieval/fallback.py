@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pharmashield.retrieval.sag_adapter import SAGUnavailableError
 from pharmashield.retrieval.contracts import (
     EvidenceRetriever,
     IndexingResult,
@@ -11,6 +10,7 @@ from pharmashield.retrieval.contracts import (
     RetrievalQuery,
     RetrievedEvidence,
 )
+from pharmashield.retrieval.sag_adapter import SAGUnavailableError
 
 
 class FallbackEvidenceRetriever:
@@ -43,17 +43,12 @@ class FallbackEvidenceRetriever:
             primary_results = await self._primary.retrieve(query)
         except SAGUnavailableError:
             primary_results = []
-        try:
-            fallback_results = await self._fallback.retrieve(query)
-        except Exception:
-            if primary_results:
-                self._last_backend = "sag"
-                return primary_results
-            raise
+        fallback_results = await self._fallback.retrieve(query)
 
         merged: dict[str, RetrievedEvidence] = {}
-        for item in fallback_results + primary_results:
-            if item.case_id == query.case_id:
+        # Keep SAG ranking first; use lexical SQLite matches to fill gaps.
+        for item in primary_results + fallback_results:
+            if item.case_id == query.case_id and item.evidence_id not in merged:
                 merged[item.evidence_id] = item
         self._last_backend = "sag" if primary_results else "sqlite"
         return list(merged.values())[: query.top_k]
