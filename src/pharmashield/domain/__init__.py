@@ -60,6 +60,12 @@ from pharmashield.domain.recall import (
     RecallLotCandidate,
     RecallProductIntelligence,
 )
+from pharmashield.domain.recall_matching import (
+    RECALL_SUPPLY_CHAIN_MATCHING_VERSION,
+    RecallCandidateMatch,
+    RecallSupplyChainAssessment,
+    investigate_recall_candidates,
+)
 from pharmashield.domain.trace import (
     TRACE_ENGINE_VERSION,
     TraceConflict,
@@ -112,9 +118,12 @@ __all__ = [
     "PlanVerificationRecord",
     "RECALL_INTELLIGENCE_VERSION",
     "RECALL_LOT_CANDIDATE_POLICY",
+    "RECALL_SUPPLY_CHAIN_MATCHING_VERSION",
+    "RecallCandidateMatch",
     "RecallIntelligenceAssessment",
     "RecallLotCandidate",
     "RecallProductIntelligence",
+    "RecallSupplyChainAssessment",
     "Quantity",
     "ReconciledInventoryBalance",
     "SchemaMigrationRecord",
@@ -137,6 +146,7 @@ __all__ = [
     "compute_evidence_snapshot_sha256",
     "extract_containment_actions_from_plan",
     "from_storage_quantity_pair",
+    "investigate_recall_candidates",
     "normalize_utc_iso8601",
     "parse_decimal_quantity",
     "reconcile_inventory_balances",

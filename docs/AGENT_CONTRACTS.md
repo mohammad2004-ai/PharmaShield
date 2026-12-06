@@ -59,3 +59,7 @@ Read-only: import, parse, retrieve, lookup, trace, impact.
 Proposal-only: plan drafting.
 Approval-gated: local containment task.
 Prohibited: real inventory changes, external dispatch, stock release/destruction, patient decisions. Executor is not exposed as an ordinary agent tool before approval.
+
+
+- RecallSupplyChainMatchingService: read recall, trace, and inventory records within one SQLite read snapshot; perform only case-sensitive exact batch_id matching; preserve exact hits, conflicts, unresolved rows, extraction issues, and source references. All recall-candidate findings remain POTENTIAL; no exact hit or local CONFIRMED row proves recalled product identity.
+- investigate_recall_candidates: pure deterministic correlation function; rejects cross-case inputs, does not case-fold or strip punctuation, never expands ranges or uses fuzzy matching, and labels no-hit results as incomplete-snapshot findings rather than proof of absence.

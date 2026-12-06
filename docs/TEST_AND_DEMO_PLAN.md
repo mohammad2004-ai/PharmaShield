@@ -42,3 +42,12 @@ Never claim a real pharmacy inventory changed or a real notification was sent.
 - [ ] Audit verification passes
 - [ ] No runtime data, model weights, secrets or patient data in Git
 - [ ] Video and PDF describe verified capabilities only
+
+
+### Recall-to-supply-chain matching
+- Exact same-case batch-ID hits expose their trace and inventory evidence references.
+- Case changes, punctuation differences, and substring/near matches do not match.
+- Conflicting, unresolved, and extraction-issue rows remain visible without being promoted.
+- An exact local batch ID never promotes a recall candidate above POTENTIAL.
+- A no-hit result is labelled as a current-evidence gap, not proof of absence.
+- Matching is deterministic and read-only over one SQLite snapshot.
