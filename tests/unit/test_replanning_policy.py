@@ -3,6 +3,7 @@
 import pytest
 
 from pharmashield.agents.replanning import ReplanningPolicy, ReplanSuggestion
+from pharmashield.agents.state import CandidateFinding
 
 
 def test_replanning_never_exceeds_two_rounds() -> None:
@@ -32,4 +33,18 @@ def test_model_cannot_suggest_more_than_three_queries() -> None:
         ReplanSuggestion(
             reason="Need more source evidence",
             queries=["one", "two", "three", "four"],
+        )
+
+def test_model_findings_require_evidence_and_cannot_be_confirmed() -> None:
+    with pytest.raises(ValueError, match="must cite"):
+        CandidateFinding(
+            statement="A potential relationship needs review",
+            status="POTENTIAL",
+            evidence_ids=[],
+        )
+    with pytest.raises(ValueError):
+        CandidateFinding(
+            statement="A relationship was confirmed",
+            status="CONFIRMED",
+            evidence_ids=["ev-1"],
         )
