@@ -29,6 +29,8 @@ class CandidateFinding(BaseModel):
     @classmethod
     def _unique_evidence_ids(cls, value: list[str]) -> list[str]:
         cleaned = [item.strip() for item in value if item.strip()]
+        if not cleaned:
+            raise ValueError("each candidate finding must cite at least one evidence ID.")
         if len(cleaned) != len(set(cleaned)):
             raise ValueError("finding evidence_ids must be unique.")
         return cleaned
