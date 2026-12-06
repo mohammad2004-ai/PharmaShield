@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from pharmashield.config import StorageConfig
 from pharmashield.domain import (
     CaseRecord,
@@ -141,12 +143,18 @@ def test_sqlite_index_rejects_cross_case_source_hash_binding(tmp_path: Path) -> 
         evidence_id="ev-source-a",
         locator="Sheet1!row:4",
     )
+    now = utc_now_iso()
+    storage.cases.create(
+        CaseRecord(
+            case_id="case-source-b",
+            title="Second synthetic case",
+            status=CaseStatus.INVESTIGATING,
+            created_at=now,
+            updated_at=now,
+        )
+    )
     adapter = SQLiteEvidenceRetriever(storage)
     forged = parsed.model_copy(update={"case_id": "case-source-b"})
 
-    try:
+    with pytest.raises(IntegrityViolationError, match="cross-case"):
         asyncio.run(adapter.index_document(forged))
-    except IntegrityViolationError:
-        pass
-    else:
-        raise AssertionError("cross-case evidence indexing should be rejected")
