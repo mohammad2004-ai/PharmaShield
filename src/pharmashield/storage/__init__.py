@@ -21,6 +21,7 @@ from pharmashield.storage.repositories import (
     StorageContext,
     ToolInvocationRepository,
     initialize_database,
+    open_readonly_storage,
 )
 
 __all__ = [
@@ -43,5 +44,6 @@ __all__ = [
     "ToolInvocationRepository",
     "discover_migrations",
     "initialize_database",
+    "open_readonly_storage",
     "split_sql_statements",
 ]

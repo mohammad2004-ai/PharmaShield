@@ -102,16 +102,63 @@ ollama list
 
 The final model and exact pull command will be documented after the model evaluation gate is completed. The application must check model availability at startup and display a clear actionable error if the model is missing.
 
-### 4. Run tests
+### 4. Configure environment and initialize local storage
+
+Copy `.env.example` to `.env` (or export PowerShell environment variables) for operational SQLite storage and audit paths:
 
 ~~~powershell
-pytest
-ruff check .
+$env:PYTHONPATH = "src"
+$env:PHARMASHIELD_ENV = "development"
+$env:PHARMASHIELD_DB_PATH = "data/runtime/pharmashield.db"
+$env:PHARMASHIELD_AUDIT_PATH = "data/runtime/audit/events.jsonl"
+python -m pharmashield.storage
 ~~~
 
-### 5. Run the application
+`python -m pharmashield.storage` initializes SQLite migrations (`[1, 2, 3]`), verifies WAL/foreign keys, and synchronizes the JSONL audit projection. Local Ollama and `zleap-sag` are optional for running the deterministic review UI; when unavailable, the console clearly displays degraded/offline fallback status.
 
-The application entry point will be added during implementation. This section will be updated with the exact command after the UI bootstrap is committed.
+### 5. Run the Streamlit review application (Local-Only)
+
+> **Local-Only Security Notice:** This Streamlit review console displays recall evidence, response plans, approvals, and audit records without user authentication. It is strictly **Local-Only** (`127.0.0.1:8501`, enforced in `.streamlit/config.toml` and CLI flags). Do **not** bind it to `0.0.0.0` or expose it on a shared network or public server without an audited authentication and access-control boundary.
+
+Ensure storage has been explicitly initialized first (`python -m pharmashield.storage` in Step 4). The UI opens operational SQLite in strict **read-only** mode (`mode=ro`, `PRAGMA query_only=ON`) and never runs migrations or mutates `events.jsonl` during page loads or reruns.
+
+Launch the read-only investigation and evidence console from the repository root:
+
+~~~powershell
+$env:PYTHONPATH = "src"
+streamlit run src/pharmashield/app/streamlit_app.py --server.address 127.0.0.1 --server.port 8501
+~~~
+
+Verify on Windows that Streamlit is listening exclusively on `127.0.0.1:8501`:
+
+~~~powershell
+Get-NetTCPConnection -LocalPort 8501 -State Listen |
+    Format-Table LocalAddress, LocalPort, State, OwningProcess
+~~~
+
+The Streamlit console renders six sections backed strictly by `AppSettings.from_env()`, read-only `StorageContext`, and PharmaShield's deterministic services:
+- **Overview & Cases:** runtime/DB/audit integrity diagnostics (non-mutating SQLite + JSONL verification) and persisted recall cases.
+- **Recall Intelligence:** openFDA snapshot warnings, product-level recall metadata, and `POTENTIAL` literal `code_info` lot candidates.
+- **Evidence & Traceability:** source documents, raw/normalized evidence summary, separated `CONFIRMED` vs `POTENTIAL` trace edges, conflicts, unresolved/missing edges, and read-only path queries.
+- **Inventory & Impact:** verbatim reconciled point-in-time balances and `calculate_impact` totals (`None` unknown quantities kept distinct from `"0"`).
+- **Recall Matching:** exact case-sensitive `batch_id` matches with every finding kept `POTENTIAL` and no-hit results flagged as incomplete-snapshot gaps rather than proof of absence.
+- **Review & Audit:** investigations, tool invocations, plan schema/hash verification attestations, approval history, containment tasks, and hash-chained audit events.
+
+> **Read-Only Security Boundary:** Human approval decisions and containment task execution remain intentionally disabled in this UI (`Submit Approval`, `Reject`, and `Execute Containment Task` buttons are disabled). Authorized approvals and task creation must occur through `ApprovalGateway` and verified backend transactions.
+
+### 6. Run tests and static checks
+
+~~~powershell
+$env:PYTHONPATH = "src"
+python -m pytest -v
+python -m ruff check .
+~~~
+
+### 7. Troubleshooting
+
+- **`ModuleNotFoundError: No module named 'pharmashield'`:** Ensure `$env:PYTHONPATH = "src"` (or run inside the repository `.venv` with `pytest`, which configures `pythonpath = ["src"]` via `pyproject.toml`).
+- **Missing Ollama or SAG (`zleap-sag`):** The deterministic inspection UI starts and inspects SQLite/service data normally while showing `DEGRADED_FALLBACK_ACTIVE` / `UNAVAILABLE_NOT_CONFIGURED` notices.
+- **Empty database screen:** Run `python -m pharmashield.storage` or ingest a recall/supply-chain fixture; an empty database initializes safely without tracebacks.
 
 ## Data sources and data policy
 

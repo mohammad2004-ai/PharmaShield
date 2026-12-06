@@ -35,30 +35,62 @@ class ConnectionHealth(BaseModel):
 class DatabaseManager:
     """Manages SQLite connections, PRAGMAs, WAL verification, and transactions."""
 
-    def __init__(self, config: StorageConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: StorageConfig | None = None,
+        *,
+        read_only: bool = False,
+    ) -> None:
         self.config = config if config is not None else get_storage_config()
+        self.read_only = read_only
 
     def open_connection(self) -> sqlite3.Connection:
-        """Open a new configured SQLite connection with foreign keys and WAL enabled."""
-        if not self.config.is_in_memory and self.config.create_parent_dirs:
-            try:
-                self.config.db_path.parent.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                raise DatabaseConnectionError(
-                    f"Failed to create database directory {self.config.db_path.parent}: {exc}"
-                ) from exc
+        """Open a new configured SQLite connection with foreign keys and WAL checks.
 
+        When `read_only=True` on a file-backed database, never creates directories or
+        database files, connects with SQLite URI `mode=ro`, enforces `PRAGMA query_only=ON`,
+        and reads `PRAGMA journal_mode` without executing a write PRAGMA.
+        """
         timeout_seconds = self.config.busy_timeout_ms / 1000.0
-        try:
-            conn = sqlite3.connect(
-                self.config.resolved_db_target(),
-                timeout=timeout_seconds,
-                isolation_level=None,
-            )
-        except sqlite3.Error as exc:
-            raise DatabaseConnectionError(
-                f"Failed to connect to SQLite database {self.config.resolved_db_target()!r}: {exc}"
-            ) from exc
+        if self.read_only and not self.config.is_in_memory:
+            if not self.config.db_path.exists():
+                raise DatabaseConnectionError(
+                    f"Operational SQLite database not found at {self.config.db_path}. "
+                    "Run `python -m pharmashield.storage` to initialize storage first."
+                )
+            ro_uri = f"{self.config.db_path.resolve().as_uri()}?mode=ro"
+            try:
+                conn = sqlite3.connect(
+                    ro_uri,
+                    uri=True,
+                    timeout=timeout_seconds,
+                    isolation_level=None,
+                )
+            except sqlite3.Error as exc:
+                raise DatabaseConnectionError(
+                    f"Failed to open SQLite database in read-only mode "
+                    f"{self.config.db_path}: {exc}"
+                ) from exc
+        else:
+            if not self.config.is_in_memory and self.config.create_parent_dirs:
+                try:
+                    self.config.db_path.parent.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    raise DatabaseConnectionError(
+                        f"Failed to create database directory {self.config.db_path.parent}: {exc}"
+                    ) from exc
+
+            try:
+                conn = sqlite3.connect(
+                    self.config.resolved_db_target(),
+                    timeout=timeout_seconds,
+                    isolation_level=None,
+                )
+            except sqlite3.Error as exc:
+                raise DatabaseConnectionError(
+                    f"Failed to connect to SQLite database "
+                    f"{self.config.resolved_db_target()!r}: {exc}"
+                ) from exc
 
         try:
             conn.row_factory = sqlite3.Row
@@ -72,6 +104,9 @@ class DatabaseManager:
     def _configure_connection(self, conn: sqlite3.Connection) -> None:
         """Apply and verify mandatory PRAGMAs on an open SQLite connection."""
         try:
+            if self.read_only:
+                conn.execute("PRAGMA query_only = ON;")
+
             conn.execute("PRAGMA foreign_keys = ON;")
             fk_row = conn.execute("PRAGMA foreign_keys;").fetchone()
             if fk_row is None or int(fk_row[0]) != 1:
@@ -87,16 +122,20 @@ class DatabaseManager:
                 )
 
             if not self.config.is_in_memory:
-                mode_row = conn.execute(
-                    f"PRAGMA journal_mode = {self.config.journal_mode};"
-                ).fetchone()
+                if self.read_only:
+                    mode_row = conn.execute("PRAGMA journal_mode;").fetchone()
+                else:
+                    mode_row = conn.execute(
+                        f"PRAGMA journal_mode = {self.config.journal_mode};"
+                    ).fetchone()
                 actual_mode = str(mode_row[0]).lower() if mode_row is not None else ""
                 if self.config.require_wal and actual_mode != "wal":
                     raise DatabaseConfigurationError(
                         f"Expected SQLite WAL journal_mode on {self.config.db_path}, "
                         f"got {actual_mode!r}."
                     )
-                conn.execute(f"PRAGMA synchronous = {self.config.synchronous};")
+                if not self.read_only:
+                    conn.execute(f"PRAGMA synchronous = {self.config.synchronous};")
         except sqlite3.Error as exc:
             raise DatabaseConfigurationError(f"SQLite PRAGMA configuration failed: {exc}") from exc
 

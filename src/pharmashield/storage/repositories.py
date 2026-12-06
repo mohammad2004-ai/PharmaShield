@@ -36,6 +36,7 @@ from pharmashield.exceptions import (
     DataValidationError,
     DuplicateRecordError,
     IntegrityViolationError,
+    MigrationError,
     RecordNotFoundError,
     StorageError,
 )
@@ -43,7 +44,7 @@ from pharmashield.storage._approval_grant import consume_gateway_approval_grant
 from pharmashield.storage._verification_grant import consume_plan_verification_grant
 from pharmashield.storage.audit import AuditLogRepository
 from pharmashield.storage.connection import DatabaseManager
-from pharmashield.storage.migrations import MigrationRunner
+from pharmashield.storage.migrations import MigrationRunner, discover_migrations
 
 ModelT = TypeVar("ModelT")
 
@@ -1935,4 +1936,23 @@ def initialize_database(config: StorageConfig | None = None) -> StorageContext:
     manager = DatabaseManager(config)
     context = StorageContext(manager)
     context.initialize()
+    return context
+
+
+def open_readonly_storage(config: StorageConfig | None = None) -> StorageContext:
+    """Open an already-initialized operational SQLite database in strict read-only mode.
+
+    Never creates directories or database files, never runs schema migrations,
+    never writes PRAGMA journal_mode, and never modifies `events.jsonl`.
+    """
+    manager = DatabaseManager(config, read_only=True)
+    context = StorageContext(manager)
+    expected_versions = [item.version for item in discover_migrations()]
+    applied_versions = [item.version for item in context.migrations.get_applied_migrations()]
+    if applied_versions != expected_versions:
+        raise MigrationError(
+            "Operational SQLite database is not initialized to the required schema version "
+            f"(applied={applied_versions}, expected={expected_versions}). "
+            "Run `python -m pharmashield.storage` before launching the read-only UI."
+        )
     return context

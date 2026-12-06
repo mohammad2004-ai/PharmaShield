@@ -384,3 +384,79 @@ class AuditLogRepository:
         raise AuditPersistenceError(
             "Audit ledger kept changing during JSONL projection; retry the synchronization."
         )
+
+    def verify_jsonl_projection(self) -> int:
+        """Verify SQLite hash chain and JSONL projection without modifying any files.
+
+        Never creates directories, never writes or repairs `events.jsonl`, and fails
+        explicitly on missing, truncated, malformed, extra, or divergent JSONL content.
+        """
+        events = self.list_events()
+        expected_lines = "".join(
+            canonical_json_dumps(event.json_payload()) + "\n" for event in events
+        )
+        expected_bytes = expected_lines.encode("utf-8")
+
+        if not self.audit_path.exists():
+            if len(events) == 0:
+                return 0
+            raise AuditIntegrityError(
+                f"JSONL audit projection {self.audit_path} is missing while SQLite ledger "
+                f"contains {len(events)} committed event(s)."
+            )
+
+        try:
+            existing = self.audit_path.read_bytes()
+        except OSError as exc:
+            raise AuditPersistenceError(
+                f"Cannot read JSONL audit projection {self.audit_path}: {exc}"
+            ) from exc
+
+        if not existing:
+            if len(events) == 0:
+                return 0
+            raise AuditIntegrityError(
+                f"JSONL audit projection {self.audit_path} is empty while SQLite ledger "
+                f"contains {len(events)} committed event(s)."
+            )
+
+        if not existing.endswith(b"\n"):
+            raise AuditIntegrityError(
+                "Existing JSONL audit projection has an incomplete trailing line."
+            )
+
+        try:
+            existing_lines = existing.decode("utf-8").splitlines()
+            existing_events: list[dict[str, Any]] = []
+            for index, line in enumerate(existing_lines, start=1):
+                parsed = json.loads(
+                    line,
+                    object_pairs_hook=_reject_duplicate_json_keys,
+                )
+                if not isinstance(parsed, dict):
+                    raise ValueError(f"line {index} is not a JSON object")
+                existing_events.append(parsed)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            raise AuditIntegrityError(
+                f"Existing JSONL audit projection is malformed: {exc}"
+            ) from exc
+
+        if len(existing_events) > len(events):
+            raise AuditIntegrityError(
+                "JSONL audit projection contains events absent from SQLite."
+            )
+        if len(existing_events) < len(events):
+            raise AuditIntegrityError(
+                "JSONL audit projection is missing committed SQLite events "
+                f"({len(existing_events)} vs {len(events)}); run storage recovery explicitly."
+            )
+        for index, existing_event in enumerate(existing_events):
+            if existing_event != events[index].json_payload():
+                raise AuditIntegrityError(
+                    f"JSONL audit projection diverges from SQLite at event {index + 1}."
+                )
+        if existing != expected_bytes:
+            raise AuditIntegrityError(
+                "JSONL audit projection bytes do not match canonical SQLite ledger."
+            )
+        return len(events)
