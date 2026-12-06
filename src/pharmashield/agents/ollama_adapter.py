@@ -9,7 +9,6 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-
 ModelT = TypeVar("ModelT", bound=BaseModel)
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -49,7 +48,8 @@ class OllamaSettings(BaseModel):
             or parsed.fragment
         ):
             raise ValueError(
-                "Ollama must use an HTTP(S) loopback endpoint; cloud and remote hosts are forbidden."
+                "Ollama must use an HTTP(S) loopback endpoint; "
+                "cloud and remote hosts are forbidden."
             )
         return value.strip().rstrip("/")
 
