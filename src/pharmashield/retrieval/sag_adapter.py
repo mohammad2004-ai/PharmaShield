@@ -322,6 +322,8 @@ class SAGEvidenceRetriever:
             record, document = matched
             try:
                 provenance = json.loads(_field(record, "provenance_json"))
+                if not isinstance(provenance, dict):
+                    continue
                 locator = provenance.get("locator")
                 source_label = provenance.get("source_label") or _field(document, "filename")
                 if not isinstance(locator, str) or not locator.strip():
@@ -363,7 +365,10 @@ class SAGEvidenceRetriever:
 
     async def healthcheck(self) -> RetrievalHealth:
         try:
-            if self._ollama_settings.chat_model is None or self._ollama_settings.embedding_model is None:
+            if (
+                self._ollama_settings.chat_model is None
+                or self._ollama_settings.embedding_model is None
+            ):
                 return RetrievalHealth(
                     backend="sag",
                     status="DEGRADED",
