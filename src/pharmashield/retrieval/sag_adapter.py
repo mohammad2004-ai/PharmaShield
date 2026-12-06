@@ -1,0 +1,374 @@
+"""Case-isolated adapter for the public zleap-sag Python engine."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import uuid
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+
+from pharmashield.agents.ollama_adapter import OllamaSettings
+from pharmashield.exceptions import DataValidationError, IntegrityViolationError
+from pharmashield.retrieval.contracts import (
+    IndexingResult,
+    ParsedEvidenceDocument,
+    RetrievalHealth,
+    RetrievalQuery,
+    RetrievedEvidence,
+)
+
+_NAMESPACE = uuid.UUID("37e8f4d8-3d4f-4e93-86b8-0b46d60ef6b7")
+_EVIDENCE_MARKER = re.compile(r"PHARMASHIELD_EVIDENCE_ID:([0-9A-Za-z._:-]+)")
+
+
+class SAGUnavailableError(RuntimeError):
+    """Raised when SAG is not installed, not configured, or cannot complete a request."""
+
+
+class SAGSettings(BaseModel):
+    """Local SAG index settings; each case receives an isolated data directory."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    index_path: Path = Path("data/runtime/sag-index")
+    language: str = "en"
+    strategy: str = "full_expand"
+
+    @field_validator("language", "strategy")
+    @classmethod
+    def _required_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("SAG language and strategy must not be empty.")
+        return value.strip()
+
+    @classmethod
+    def from_env(cls, env_map: dict[str, str] | None = None) -> SAGSettings:
+        source = env_map if env_map is not None else os.environ
+        return cls(
+            index_path=Path(source.get("SAG_INDEX_PATH", "data/runtime/sag-index")),
+            language=source.get("SAG_LANGUAGE", "en"),
+            strategy=source.get("SAG_RETRIEVAL_STRATEGY", "full_expand"),
+        )
+
+
+def _field(value: object, name: str) -> Any:
+    """Read a field from a mapping, Pydantic object, or ordinary object."""
+    if isinstance(value, dict):
+        return value.get(name)
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        dumped = model_dump()
+        if isinstance(dumped, dict) and name in dumped:
+            return dumped[name]
+    return getattr(value, name, None)
+
+
+class SAGEvidenceRetriever:
+    """Embeds only persisted, same-case evidence and returns source-bound chunks.
+
+    SAG's local SQLite/LanceDB workspace is physically separated by a SHA-256
+    directory derived from case_id. The adapter uses the public DataEngine API
+    and deterministic source IDs so repeated indexing requests are idempotent.
+    """
+
+    def __init__(
+        self,
+        *,
+        storage: Any,
+        ollama_settings: OllamaSettings,
+        settings: SAGSettings | None = None,
+    ) -> None:
+        self._storage = storage
+        self._ollama_settings = ollama_settings
+        self._settings = settings or SAGSettings()
+
+    @staticmethod
+    def _data_source_id(case_id: str) -> str:
+        return str(uuid.uuid5(_NAMESPACE, f"case:{case_id}"))
+
+    @staticmethod
+    def _source_id(case_id: str, evidence_id: str) -> str:
+        return str(uuid.uuid5(_NAMESPACE, f"case:{case_id}:evidence:{evidence_id}"))
+
+    def _case_data_dir(self, case_id: str) -> Path:
+        key = hashlib.sha256(case_id.encode("utf-8")).hexdigest()
+        return self._settings.index_path / key
+
+    def _engine_config(self):
+        if (
+            self._ollama_settings.chat_model is None
+            or self._ollama_settings.embedding_model is None
+        ):
+            raise SAGUnavailableError(
+                "Both local Ollama chat and embedding models must be configured for SAG."
+            )
+        try:
+            from zleap.sag import EngineConfig
+            from zleap.sag.config import EmbeddingConfig, LLMConfig
+        except ImportError as exc:
+            raise SAGUnavailableError(
+                "zleap-sag is not installed; SQLite fallback remains available."
+            ) from exc
+
+        base_url = self._ollama_settings.base_url.rstrip("/")
+        openai_base_url = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
+        return EngineConfig(
+            storage_mode="normal",
+            data_dir=str(self._settings.index_path),
+            llm=LLMConfig(
+                api_key="ollama",
+                base_url=openai_base_url,
+                model=self._ollama_settings.chat_model,
+            ),
+            embedding=EmbeddingConfig(
+                api_key="ollama",
+                base_url=openai_base_url,
+                model=self._ollama_settings.embedding_model,
+            ),
+            language=self._settings.language,
+        )
+
+    def _persisted_document(self, document: ParsedEvidenceDocument):
+        case = self._storage.cases.get_by_id(document.case_id)
+        if case is None:
+            raise DataValidationError(f"Case {document.case_id!r} does not exist.")
+        source = self._storage.source_documents.get_by_id(document.document_id)
+        if source is None or source.case_id != document.case_id:
+            raise IntegrityViolationError(
+                "SAG indexing rejected a missing or cross-case source document."
+            )
+        if source.sha256 != document.source_sha256:
+            raise IntegrityViolationError("SAG indexing rejected a source hash mismatch.")
+        records = self._storage.evidence_records.list_by_case(document.case_id)
+        evidence = next(
+            (item for item in records if item.evidence_id == document.evidence_id),
+            None,
+        )
+        if evidence is None or evidence.document_id != document.document_id:
+            raise DataValidationError(
+                "SAG can index only evidence already persisted for the same case and document."
+            )
+        if evidence.record_type != document.record_type:
+            raise IntegrityViolationError("SAG indexing record_type mismatch.")
+        return evidence, source
+
+    @staticmethod
+    def _render_source(document: ParsedEvidenceDocument) -> str:
+        return (
+            "# PharmaShield source-backed evidence\n"
+            f"PHARMASHIELD_EVIDENCE_ID:{document.evidence_id}\n"
+            f"case_id: {document.case_id}\n"
+            f"document_id: {document.document_id}\n"
+            f"record_type: {document.record_type}\n"
+            f"source_label: {document.source_label}\n"
+            f"source_locator: {document.locator}\n"
+            f"source_sha256: {document.source_sha256}\n\n"
+            f"{document.content}"
+        )
+
+    async def index_document(self, document: ParsedEvidenceDocument) -> IndexingResult:
+        self._persisted_document(document)
+        try:
+            from zleap.sag import DataEngine
+            from zleap.sag.operations import OperationContext, ProcessSourceRequest
+            from zleap.sag.pipeline import SourceDescriptor, TextSource
+
+            data_source_id = self._data_source_id(document.case_id)
+            source_id = self._source_id(document.case_id, document.evidence_id)
+            rendered = self._render_source(document)
+            digest = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
+            operation_id = str(
+                uuid.uuid5(_NAMESPACE, f"index:{data_source_id}:{source_id}:{digest}")
+            )
+            request = ProcessSourceRequest(
+                context=OperationContext(
+                    operation_id=operation_id,
+                    idempotency_key=f"pharmashield:{source_id}:{digest}",
+                    request_digest=digest,
+                    fence_scope=data_source_id,
+                    fence_token=1,
+                    owner_id="pharmashield-local",
+                ),
+                source=TextSource(
+                    text=rendered,
+                    descriptor=SourceDescriptor(
+                        data_source_id=data_source_id,
+                        source_id=source_id,
+                        source_type="pharmashield_evidence",
+                    ),
+                ),
+            )
+            async with DataEngine(
+                self._engine_config(),
+                data_source_id=data_source_id,
+            ) as engine:
+                result = await engine.process_source(request)
+            if _field(result, "status") == "failed":
+                raise SAGUnavailableError(
+                    "SAG rejected the source processing operation."
+                )
+        except (ImportError, ValidationError, OSError, RuntimeError, ValueError) as exc:
+            if isinstance(exc, SAGUnavailableError):
+                raise
+            raise SAGUnavailableError(
+                f"SAG evidence indexing failed: {type(exc).__name__}."
+            ) from exc
+
+        return IndexingResult(
+            case_id=document.case_id,
+            evidence_id=document.evidence_id,
+            status="INDEXED",
+            backend="sag",
+        )
+
+    async def retrieve(self, query: RetrievalQuery) -> list[RetrievedEvidence]:
+        records = self._storage.evidence_records.list_by_case(query.case_id)
+        documents = {
+            item.document_id: item
+            for item in self._storage.source_documents.list_by_case(query.case_id)
+        }
+        evidence_by_source_id: dict[str, tuple[object, object]] = {}
+        allowed_ids = set(query.evidence_ids)
+        allowed_types = set(query.record_types)
+        for record in records:
+            if record.document_id is None:
+                continue
+            if allowed_ids and record.evidence_id not in allowed_ids:
+                continue
+            if allowed_types and record.record_type not in allowed_types:
+                continue
+            document = documents.get(record.document_id)
+            if document is None or document.case_id != query.case_id:
+                continue
+            evidence_by_source_id[self._source_id(query.case_id, record.evidence_id)] = (
+                record,
+                document,
+            )
+
+        if not evidence_by_source_id:
+            return []
+
+        try:
+            from zleap.sag import DataEngine
+            from zleap.sag.pipeline import SearchOptions, SearchRequest, SearchScope
+
+            data_source_id = self._data_source_id(query.case_id)
+            config = self._engine_config()
+            scope = SearchScope(
+                data_source_ids=(data_source_id,),
+                source_ids=tuple(evidence_by_source_id),
+            )
+            request = SearchRequest(
+                query=query.query,
+                scope=scope,
+                options=SearchOptions(
+                    strategy=self._settings.strategy,
+                    top_k=query.top_k,
+                    return_type="chunk",
+                ),
+            )
+            async with DataEngine(config, data_source_id=data_source_id) as engine:
+                result = await engine.search(request)
+        except (ImportError, ValidationError, OSError, RuntimeError, ValueError) as exc:
+            if isinstance(exc, SAGUnavailableError):
+                raise
+            raise SAGUnavailableError(
+                f"SAG search failed: {type(exc).__name__}."
+            ) from exc
+
+        candidates: list[RetrievedEvidence] = []
+        for hit in (_field(result, "chunks") or []):
+            content = _field(hit, "content")
+            if not isinstance(content, str) or not content.strip():
+                continue
+            source_id = _field(hit, "source_id")
+            if not isinstance(source_id, str):
+                source = _field(hit, "source")
+                source_id = _field(source, "source_id")
+            matched = evidence_by_source_id.get(source_id) if isinstance(source_id, str) else None
+            if matched is None:
+                marker = _EVIDENCE_MARKER.search(content)
+                if marker:
+                    evidence_id = marker.group(1)
+                    matched = next(
+                        (
+                            value
+                            for value in evidence_by_source_id.values()
+                            if _field(value[0], "evidence_id") == evidence_id
+                        ),
+                        None,
+                    )
+            if matched is None:
+                # Never surface a SAG result whose evidence identity cannot be re-bound.
+                continue
+
+            record, document = matched
+            try:
+                provenance = json.loads(_field(record, "provenance_json"))
+                locator = provenance.get("locator")
+                source_label = provenance.get("source_label") or _field(document, "filename")
+                if not isinstance(locator, str) or not locator.strip():
+                    continue
+                candidates.append(
+                    RetrievedEvidence(
+                        case_id=query.case_id,
+                        evidence_id=_field(record, "evidence_id"),
+                        document_id=_field(document, "document_id"),
+                        record_type=_field(record, "record_type"),
+                        source_label=source_label,
+                        locator=locator,
+                        source_sha256=_field(document, "sha256"),
+                        content=content,
+                        retrieval_method="sag",
+                        score=_field(hit, "score"),
+                    )
+                )
+            except (TypeError, ValueError, ValidationError):
+                continue
+
+        # Search APIs may return repeated chunks from one source; expose one source
+        # candidate per evidence ID while preserving the highest-ranked occurrence.
+        unique: dict[str, RetrievedEvidence] = {}
+        for candidate in candidates:
+            existing = unique.get(candidate.evidence_id)
+            if existing is None or (candidate.score or 0) > (existing.score or 0):
+                unique[candidate.evidence_id] = candidate
+        return list(unique.values())[: query.top_k]
+
+    async def delete_case_index(self, case_id: str) -> None:
+        """Explicitly refuse destructive cleanup until the public engine API supports it."""
+        if not case_id.strip():
+            raise DataValidationError("case_id must not be empty.")
+        raise NotImplementedError(
+            "SAG case-index deletion is intentionally disabled; no verified public "
+            "case-scoped deletion operation is wired into PharmaShield."
+        )
+
+    async def healthcheck(self) -> RetrievalHealth:
+        try:
+            if self._ollama_settings.chat_model is None or self._ollama_settings.embedding_model is None:
+                return RetrievalHealth(
+                    backend="sag",
+                    status="DEGRADED",
+                    message="SAG requires configured local chat and embedding models.",
+                )
+            from zleap.sag import DataEngine
+
+            async with DataEngine(self._engine_config()) as engine:
+                await engine.start()
+            return RetrievalHealth(
+                backend="sag",
+                status="READY",
+                message="SAG local evidence index is available.",
+            )
+        except (ImportError, OSError, RuntimeError, ValueError, ValidationError):
+            return RetrievalHealth(
+                backend="sag",
+                status="UNAVAILABLE",
+                message="SAG is unavailable; the read-only SQLite fallback can be used.",
+            )
