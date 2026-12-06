@@ -45,9 +45,6 @@ jobs:
           PYTHONPATH: src
         run: python -m pytest -v
 
-      - name: Preview Ruff safe import fixes
-        run: python -m ruff check --diff . || true
-
       - name: Run Ruff
         run: python -m ruff check .
 
