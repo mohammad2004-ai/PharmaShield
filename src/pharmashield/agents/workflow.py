@@ -207,6 +207,10 @@ class InvestigationWorkflow:
                 raise IntegrityViolationError(
                     f"Evidence {record.evidence_id!r} contains invalid persisted JSON."
                 ) from exc
+            if not isinstance(provenance, dict):
+                raise IntegrityViolationError(
+                    f"Evidence {record.evidence_id!r} has invalid provenance shape."
+                )
 
             locator = provenance.get("locator")
             if not isinstance(locator, str) or not locator.strip():
