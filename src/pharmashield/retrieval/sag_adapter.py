@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -21,9 +20,12 @@ from pharmashield.retrieval.contracts import (
     RetrievalQuery,
     RetrievedEvidence,
 )
+from pharmashield.retrieval.provenance import (
+    load_persisted_evidence_document,
+    verify_parsed_evidence_document,
+)
 
 _NAMESPACE = uuid.UUID("37e8f4d8-3d4f-4e93-86b8-0b46d60ef6b7")
-_EVIDENCE_MARKER = re.compile(r"PHARMASHIELD_EVIDENCE_ID:([0-9A-Za-z._:-]+)")
 
 
 class SAGUnavailableError(RuntimeError):
@@ -145,35 +147,14 @@ class SAGEvidenceRetriever:
             language=self._settings.language,
         )
 
-    def _persisted_document(self, document: ParsedEvidenceDocument):
-        case = self._storage.cases.get_by_id(document.case_id)
-        if case is None:
-            raise DataValidationError(f"Case {document.case_id!r} does not exist.")
-        source = self._storage.source_documents.get_by_id(document.document_id)
-        if source is None or source.case_id != document.case_id:
-            raise IntegrityViolationError(
-                "SAG indexing rejected a missing or cross-case source document."
-            )
-        if source.sha256 != document.source_sha256:
-            raise IntegrityViolationError("SAG indexing rejected a source hash mismatch.")
-        records = self._storage.evidence_records.list_by_case(document.case_id)
-        evidence = next(
-            (item for item in records if item.evidence_id == document.evidence_id),
-            None,
-        )
-        if evidence is None or evidence.document_id != document.document_id:
-            raise DataValidationError(
-                "SAG can index only evidence already persisted for the same case and document."
-            )
-        if evidence.record_type != document.record_type:
-            raise IntegrityViolationError("SAG indexing record_type mismatch.")
-        return evidence, source
+    def _persisted_document(self, document: ParsedEvidenceDocument) -> ParsedEvidenceDocument:
+        return verify_parsed_evidence_document(self._storage, document)
 
     @staticmethod
     def _render_source(document: ParsedEvidenceDocument) -> str:
+        # Evidence identity is carried only by SAG source_id metadata, never by text.
         return (
             "# PharmaShield source-backed evidence\n"
-            f"PHARMASHIELD_EVIDENCE_ID:{document.evidence_id}\n"
             f"case_id: {document.case_id}\n"
             f"document_id: {document.document_id}\n"
             f"record_type: {document.record_type}\n"
@@ -239,28 +220,19 @@ class SAGEvidenceRetriever:
         )
 
     async def retrieve(self, query: RetrievalQuery) -> list[RetrievedEvidence]:
-        records = self._storage.evidence_records.list_by_case(query.case_id)
-        documents = {
-            item.document_id: item
-            for item in self._storage.source_documents.list_by_case(query.case_id)
-        }
-        evidence_by_source_id: dict[str, tuple[object, object]] = {}
-        allowed_ids = set(query.evidence_ids)
-        allowed_types = set(query.record_types)
-        for record in records:
-            if record.document_id is None:
+        # Build the allowed source map only from evidence reconstructed from SQLite.
+        evidence_by_source_id: dict[str, ParsedEvidenceDocument] = {}
+        for record in self._storage.evidence_records.list_by_case(query.case_id):
+            if query.evidence_ids and record.evidence_id not in set(query.evidence_ids):
                 continue
-            if allowed_ids and record.evidence_id not in allowed_ids:
+            if query.record_types and record.record_type not in set(query.record_types):
                 continue
-            if allowed_types and record.record_type not in allowed_types:
-                continue
-            document = documents.get(record.document_id)
-            if document is None or document.case_id != query.case_id:
-                continue
-            evidence_by_source_id[self._source_id(query.case_id, record.evidence_id)] = (
-                record,
-                document,
+            parsed = load_persisted_evidence_document(
+                self._storage, case_id=query.case_id, evidence_id=record.evidence_id,
             )
+            if parsed is None:
+                continue
+            evidence_by_source_id[self._source_id(query.case_id, record.evidence_id)] = parsed
 
         if not evidence_by_source_id:
             return []
@@ -271,13 +243,12 @@ class SAGEvidenceRetriever:
 
             data_source_id = self._data_source_id(query.case_id)
             config = self._engine_config(query.case_id)
-            scope = SearchScope(
-                data_source_ids=(data_source_id,),
-                source_ids=tuple(evidence_by_source_id),
-            )
             request = SearchRequest(
                 query=query.query,
-                scope=scope,
+                scope=SearchScope(
+                    data_source_ids=(data_source_id,),
+                    source_ids=tuple(evidence_by_source_id),
+                ),
                 options=SearchOptions(
                     strategy=self._settings.strategy,
                     top_k=query.top_k,
@@ -289,64 +260,30 @@ class SAGEvidenceRetriever:
         except (ImportError, ValidationError, OSError, RuntimeError, ValueError) as exc:
             if isinstance(exc, SAGUnavailableError):
                 raise
-            raise SAGUnavailableError(
-                f"SAG search failed: {type(exc).__name__}."
-            ) from exc
+            raise SAGUnavailableError(f"SAG search failed: {type(exc).__name__}.") from exc
+        except Exception as exc:
+            # Normalize SDK-specific failures; persisted-integrity checks above are outside.
+            raise SAGUnavailableError(f"SAG search failed: {type(exc).__name__}.") from exc
 
         candidates: list[RetrievedEvidence] = []
         for hit in (_field(result, "chunks") or []):
-            content = _field(hit, "content")
-            if not isinstance(content, str) or not content.strip():
-                continue
+            # source_id is the sole identity binding. Text markers are never trusted.
             source_id = _field(hit, "source_id")
-            if not isinstance(source_id, str):
+            if not isinstance(source_id, str) or not source_id.strip():
                 source = _field(hit, "source")
                 source_id = _field(source, "source_id")
-            matched = evidence_by_source_id.get(source_id) if isinstance(source_id, str) else None
-            if matched is None:
-                marker = _EVIDENCE_MARKER.search(content)
-                if marker:
-                    evidence_id = marker.group(1)
-                    matched = next(
-                        (
-                            value
-                            for value in evidence_by_source_id.values()
-                            if _field(value[0], "evidence_id") == evidence_id
-                        ),
-                        None,
-                    )
-            if matched is None:
-                # Never surface a SAG result whose evidence identity cannot be re-bound.
+            parsed = evidence_by_source_id.get(source_id) if isinstance(source_id, str) else None
+            if parsed is None:
                 continue
-
-            record, document = matched
-            try:
-                provenance = json.loads(_field(record, "provenance_json"))
-                if not isinstance(provenance, dict):
-                    continue
-                locator = provenance.get("locator")
-                source_label = provenance.get("source_label") or _field(document, "filename")
-                if not isinstance(locator, str) or not locator.strip():
-                    continue
-                candidates.append(
-                    RetrievedEvidence(
-                        case_id=query.case_id,
-                        evidence_id=_field(record, "evidence_id"),
-                        document_id=_field(document, "document_id"),
-                        record_type=_field(record, "record_type"),
-                        source_label=source_label,
-                        locator=locator,
-                        source_sha256=_field(document, "sha256"),
-                        content=content,
-                        retrieval_method="sag",
-                        score=_field(hit, "score"),
-                    )
+            candidates.append(
+                RetrievedEvidence(
+                    **parsed.model_dump(),
+                    retrieval_method="sag",
+                    score=_field(hit, "score"),
                 )
-            except (TypeError, ValueError, ValidationError):
-                continue
+            )
 
-        # Search APIs may return repeated chunks from one source; expose one source
-        # candidate per evidence ID while preserving the highest-ranked occurrence.
+        # SAG chunk text is intentionally ignored; SQLite remains authoritative.
         unique: dict[str, RetrievedEvidence] = {}
         for candidate in candidates:
             existing = unique.get(candidate.evidence_id)

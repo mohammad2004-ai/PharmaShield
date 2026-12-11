@@ -22,7 +22,9 @@ from pharmashield.retrieval.contracts import (
     EvidenceRetriever,
     ParsedEvidenceDocument,
     RetrievalQuery,
+    RetrievedEvidence,
 )
+from pharmashield.retrieval.provenance import revalidate_retrieved_evidence
 from pharmashield.services.inventory_service import InventoryReconciliationService
 from pharmashield.services.recall_matching_service import RecallSupplyChainMatchingService
 from pharmashield.services.trace_service import TraceService
@@ -244,12 +246,58 @@ class InvestigationWorkflow:
             )
         return {"evidence_gaps": list(dict.fromkeys(gaps))}
 
+    def _revalidate_state_candidate(
+        self,
+        raw_candidate: object,
+        *,
+        case_id: str,
+        allowed_evidence_ids: set[str],
+        allowed_document_ids: set[str],
+    ) -> RetrievedEvidence:
+        try:
+            candidate = RetrievedEvidence.model_validate(raw_candidate)
+        except (TypeError, ValueError) as exc:
+            raise IntegrityViolationError(
+                "LangGraph State contains malformed retrieved-evidence data."
+            ) from exc
+
+        if candidate.case_id != case_id:
+            raise IntegrityViolationError("Retrieved evidence belongs to a different case.")
+        if candidate.evidence_id not in allowed_evidence_ids:
+            raise IntegrityViolationError(
+                "Retrieved evidence ID is not present in the current case snapshot."
+            )
+        if candidate.document_id not in allowed_document_ids:
+            raise IntegrityViolationError(
+                "Retrieved evidence document is outside the current case snapshot."
+            )
+        return revalidate_retrieved_evidence(self._storage, candidate)
+
+    def _trusted_state_evidence(self, state: InvestigationState) -> list[RetrievedEvidence]:
+        """Rebuild every existing State candidate from SQLite before downstream use."""
+        case_id = state["case_id"]
+        allowed_evidence_ids = set(state.get("evidence_record_ids", []))
+        allowed_document_ids = set(state.get("source_document_ids", []))
+        return [
+            self._revalidate_state_candidate(
+                raw,
+                case_id=case_id,
+                allowed_evidence_ids=allowed_evidence_ids,
+                allowed_document_ids=allowed_document_ids,
+            )
+            for raw in state.get("retrieved_evidence", [])
+        ]
+
     async def _retrieve_evidence(self, state: InvestigationState) -> dict[str, Any]:
         case_id = state["case_id"]
         allowed_evidence_ids = set(state.get("evidence_record_ids", []))
+        allowed_document_ids = set(state.get("source_document_ids", []))
+
+        # A resumed or replanned investigation cannot carry stale or forged
+        # evidence objects; every existing candidate is rehydrated from SQLite.
         retrieved = {
-            item["evidence_id"]: item
-            for item in state.get("retrieved_evidence", [])
+            item.evidence_id: item.model_dump(mode="json")
+            for item in self._trusted_state_evidence(state)
         }
         queries = state.get("current_queries", [])
         completed_queries = list(state.get("retrieval_queries", []))
@@ -261,22 +309,17 @@ class InvestigationWorkflow:
                 case_id=case_id,
                 investigation_id=state["investigation_id"],
                 query=query_text,
+                evidence_ids=tuple(sorted(allowed_evidence_ids)),
                 top_k=8,
             )
             candidates = await self._retriever.retrieve(request)
-            for candidate in candidates:
-                if candidate.case_id != case_id:
-                    raise IntegrityViolationError(
-                        "Retriever returned evidence from a different case."
-                    )
-                if candidate.evidence_id not in allowed_evidence_ids:
-                    raise IntegrityViolationError(
-                        "Retriever returned an evidence ID not persisted in this case snapshot."
-                    )
-                if candidate.document_id not in set(state.get("source_document_ids", [])):
-                    raise IntegrityViolationError(
-                        "Retriever returned a source document outside the current case."
-                    )
+            for raw_candidate in candidates:
+                candidate = self._revalidate_state_candidate(
+                    raw_candidate,
+                    case_id=case_id,
+                    allowed_evidence_ids=allowed_evidence_ids,
+                    allowed_document_ids=allowed_document_ids,
+                )
                 retrieved[candidate.evidence_id] = candidate.model_dump(mode="json")
             completed_queries.append(query_text)
 
@@ -310,6 +353,8 @@ class InvestigationWorkflow:
         }
 
     async def _analyze_evidence(self, state: InvestigationState) -> dict[str, Any]:
+        # Re-verify immediately before exposing any evidence to the language model.
+        trusted_evidence = self._trusted_state_evidence(state)
         if self._ollama is None:
             return {
                 "errors": list(state.get("errors", []))
@@ -324,7 +369,7 @@ class InvestigationWorkflow:
                     "locator": item.get("locator"),
                     "content": str(item.get("content", ""))[:1800],
                 }
-                for item in state.get("retrieved_evidence", [])[:10]
+                for item in trusted_evidence[:10]
             ]
             context = {
                 "case_id": state["case_id"],

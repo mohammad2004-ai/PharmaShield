@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -54,18 +55,20 @@ def _add_evidence(
             imported_at=now,
         )
     )
+    original_payload = {"batch_id": "LOT-RETRIEVE-01"}
+    normalized_payload = {
+        "batch_id": "LOT-RETRIEVE-01",
+        "supplier": "Supplier Alpha",
+        "record_note": "synthetic inbound receipt",
+    }
     evidence = storage.evidence_records.create(
         EvidenceRecord(
             evidence_id=evidence_id,
             case_id=case_id,
             document_id=document_id,
             record_type="supplier_record",
-            original_payload_json={"batch_id": "LOT-RETRIEVE-01"},
-            normalized_payload_json={
-                "batch_id": "LOT-RETRIEVE-01",
-                "supplier": "Supplier Alpha",
-                "record_note": "synthetic inbound receipt",
-            },
+            original_payload_json=original_payload,
+            normalized_payload_json=normalized_payload,
             provenance_json={
                 "source_label": document.filename,
                 "locator": locator,
@@ -81,7 +84,12 @@ def _add_evidence(
         source_label=document.filename,
         locator=locator,
         source_sha256=document.sha256,
-        content=source_content,
+        content=json.dumps(
+            {"normalized": normalized_payload, "original": original_payload},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
     )
 
 
@@ -158,3 +166,41 @@ def test_sqlite_index_rejects_cross_case_source_hash_binding(tmp_path: Path) -> 
 
     with pytest.raises(IntegrityViolationError, match="cross-case"):
         asyncio.run(adapter.index_document(forged))
+
+
+def test_sqlite_index_rejects_caller_modified_content(tmp_path: Path) -> None:
+    storage = initialize_database(StorageConfig(db_path=tmp_path / "tampered-content.db"))
+    parsed = _add_evidence(
+        storage,
+        case_id="case-tampered-content",
+        evidence_id="ev-tampered-content",
+        locator="Sheet1!row:4",
+    )
+    forged = parsed.model_copy(update={"content": "attacker-controlled text"})
+
+    with pytest.raises(IntegrityViolationError, match="content verification"):
+        asyncio.run(SQLiteEvidenceRetriever(storage).index_document(forged))
+
+
+def test_sqlite_retrieval_rebuilds_content_from_persisted_payloads(tmp_path: Path) -> None:
+    storage = initialize_database(StorageConfig(db_path=tmp_path / "trusted-content.db"))
+    parsed = _add_evidence(
+        storage,
+        case_id="case-trusted-content",
+        evidence_id="ev-trusted-content",
+        locator="Sheet1!row:4",
+    )
+
+    results = asyncio.run(
+        SQLiteEvidenceRetriever(storage).retrieve(
+            RetrievalQuery(
+                case_id=parsed.case_id,
+                investigation_id="investigation-trusted-content",
+                query="LOT-RETRIEVE-01 Supplier Alpha synthetic inbound receipt",
+            )
+        )
+    )
+
+    assert len(results) == 1
+    assert results[0].content == parsed.content
+    assert results[0].source_sha256 == parsed.source_sha256

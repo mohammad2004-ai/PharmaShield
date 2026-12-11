@@ -43,13 +43,23 @@ class FallbackEvidenceRetriever:
             primary_results = await self._primary.retrieve(query)
         except SAGUnavailableError:
             primary_results = []
-        fallback_results = await self._fallback.retrieve(query)
 
         merged: dict[str, RetrievedEvidence] = {}
-        # Keep SAG ranking first; use lexical SQLite matches to fill gaps.
-        for item in primary_results + fallback_results:
+        for item in primary_results:
             if item.case_id == query.case_id and item.evidence_id not in merged:
                 merged[item.evidence_id] = item
+
+        # A complete SAG result set is sufficient; do not open SQLite unnecessarily.
+        if len(merged) >= query.top_k:
+            self._last_backend = "sag"
+            return list(merged.values())[: query.top_k]
+
+        # SQLite fills only a short result set or handles SAG unavailability.
+        fallback_results = await self._fallback.retrieve(query)
+        for item in fallback_results:
+            if item.case_id == query.case_id and item.evidence_id not in merged:
+                merged[item.evidence_id] = item
+
         self._last_backend = "sag" if primary_results else "sqlite"
         return list(merged.values())[: query.top_k]
 

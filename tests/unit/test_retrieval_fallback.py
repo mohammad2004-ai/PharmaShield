@@ -62,6 +62,7 @@ class _StubRetriever:
         self.health_status = health_status
         self.backend = backend
         self.index_calls = 0
+        self.retrieval_calls = 0
 
     async def index_document(self, document: ParsedEvidenceDocument) -> IndexingResult:
         self.index_calls += 1
@@ -75,6 +76,7 @@ class _StubRetriever:
         )
 
     async def retrieve(self, query: RetrievalQuery) -> list[RetrievedEvidence]:
+        self.retrieval_calls += 1
         if self.retrieval_error is not None:
             raise self.retrieval_error
         return self.results
@@ -156,3 +158,30 @@ def test_fallback_health_reports_degraded_mode_when_sag_is_unavailable() -> None
 
     assert health.backend == "sqlite"
     assert health.status == "DEGRADED"
+
+
+def test_sqlite_is_not_called_when_sag_already_satisfies_top_k() -> None:
+    primary = _StubRetriever(
+        backend="sag",
+        results=[_candidate("ev-sag", "sag", 0.95)],
+    )
+    fallback = _StubRetriever(
+        backend="sqlite",
+        results=[_candidate("ev-sqlite", "sqlite_lexical", 0.5)],
+    )
+    retriever = FallbackEvidenceRetriever(primary=primary, fallback=fallback)
+
+    results = asyncio.run(
+        retriever.retrieve(
+            RetrievalQuery(
+                case_id="case-fallback",
+                investigation_id="investigation-fallback",
+                query="batch evidence",
+                top_k=1,
+            )
+        )
+    )
+
+    assert [item.evidence_id for item in results] == ["ev-sag"]
+    assert primary.retrieval_calls == 1
+    assert fallback.retrieval_calls == 0
