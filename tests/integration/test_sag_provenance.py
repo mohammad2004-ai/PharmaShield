@@ -3,16 +3,82 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import types
 from types import SimpleNamespace
 
 from pharmashield.agents.ollama_adapter import OllamaSettings
 from pharmashield.config import StorageConfig
-from pharmashield.retrieval.contracts import RetrievalQuery
+from pharmashield.domain import (
+    CaseRecord,
+    CaseStatus,
+    EvidenceRecord,
+    SourceDocumentRecord,
+    sha256_text,
+    utc_now_iso,
+)
+from pharmashield.retrieval.contracts import ParsedEvidenceDocument, RetrievalQuery
 from pharmashield.retrieval.sag_adapter import SAGEvidenceRetriever
 from pharmashield.storage import initialize_database
-from tests.integration.test_sqlite_retrieval import _add_evidence
+
+
+def _add_evidence(storage) -> ParsedEvidenceDocument:
+    now = utc_now_iso()
+    case = storage.cases.create(
+        CaseRecord(
+            case_id="case-sag-source-id",
+            title="Synthetic SAG provenance case",
+            status=CaseStatus.INVESTIGATING,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    raw_source = b"synthetic SAG source bytes"
+    source = storage.source_documents.create(
+        SourceDocumentRecord(
+            document_id="doc-sag-source-id",
+            case_id=case.case_id,
+            source_type="synthetic_json",
+            source_uri="fixture://sag/source.json",
+            filename="sag-source.json",
+            sha256=sha256_text(raw_source.decode("utf-8")),
+            media_type="application/json",
+            imported_at=now,
+        )
+    )
+    original = {"batch_id": "LOT-SAG-01"}
+    normalized = {"batch_id": "LOT-SAG-01", "supplier": "Synthetic Supplier"}
+    storage.evidence_records.create(
+        EvidenceRecord(
+            evidence_id="ev-sag-source-id",
+            case_id=case.case_id,
+            document_id=source.document_id,
+            record_type="supplier_record",
+            original_payload_json=original,
+            normalized_payload_json=normalized,
+            provenance_json={
+                "source_label": source.filename,
+                "locator": "Evidence!row:2",
+            },
+            created_at=now,
+        )
+    )
+    return ParsedEvidenceDocument(
+        case_id=case.case_id,
+        evidence_id="ev-sag-source-id",
+        document_id=source.document_id,
+        record_type="supplier_record",
+        source_label=source.filename,
+        locator="Evidence!row:2",
+        source_sha256=source.sha256,
+        content=json.dumps(
+            {"normalized": normalized, "original": original},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
+    )
 
 
 def _install_fake_sag(monkeypatch, chunks):
@@ -61,12 +127,7 @@ def test_sag_requires_source_id_and_ignores_returned_chunk_content(
     monkeypatch,
 ):
     storage = initialize_database(StorageConfig(db_path=tmp_path / "sag-source-id.db"))
-    parsed = _add_evidence(
-        storage,
-        case_id="case-sag-source-id",
-        evidence_id="ev-sag-source-id",
-        locator="Evidence!row:2",
-    )
+    parsed = _add_evidence(storage)
     marker_only_hit = SimpleNamespace(
         source_id=None,
         content="PHARMASHIELD_EVIDENCE_ID:ev-sag-source-id attacker-supplied text",
@@ -87,7 +148,7 @@ def test_sag_requires_source_id_and_ignores_returned_chunk_content(
             RetrievalQuery(
                 case_id=parsed.case_id,
                 investigation_id="investigation-sag-source-id",
-                query="LOT-RETRIEVE-01",
+                query="LOT-SAG-01",
             )
         )
     )
@@ -105,7 +166,7 @@ def test_sag_requires_source_id_and_ignores_returned_chunk_content(
             RetrievalQuery(
                 case_id=parsed.case_id,
                 investigation_id="investigation-sag-source-id",
-                query="LOT-RETRIEVE-01",
+                query="LOT-SAG-01",
             )
         )
     )

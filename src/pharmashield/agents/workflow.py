@@ -363,11 +363,11 @@ class InvestigationWorkflow:
         try:
             evidence_payload = [
                 {
-                    "evidence_id": item.get("evidence_id"),
-                    "record_type": item.get("record_type"),
-                    "source_label": item.get("source_label"),
-                    "locator": item.get("locator"),
-                    "content": str(item.get("content", ""))[:1800],
+                    "evidence_id": item.evidence_id,
+                    "record_type": item.record_type,
+                    "source_label": item.source_label,
+                    "locator": item.locator,
+                    "content": item.content[:1800],
                 }
                 for item in trusted_evidence[:10]
             ]
