@@ -103,7 +103,12 @@ def load_persisted_evidence_document(
         ) from exc
 
 
-def _assert_binding_matches(expected: object, trusted: ParsedEvidenceDocument, *, context: str) -> None:
+def _assert_binding_matches(
+    expected: object,
+    trusted: ParsedEvidenceDocument,
+    *,
+    context: str,
+) -> None:
     for field in _BINDING_FIELDS:
         expected_value = (
             expected.get(field) if isinstance(expected, dict) else getattr(expected, field, None)

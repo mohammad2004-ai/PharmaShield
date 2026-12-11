@@ -9,7 +9,6 @@ import pytest
 
 from pharmashield.agents.workflow import InvestigationWorkflow
 from pharmashield.config import StorageConfig
-from pharmashield.exceptions import IntegrityViolationError
 from pharmashield.domain import (
     CaseRecord,
     CaseStatus,
@@ -18,6 +17,7 @@ from pharmashield.domain import (
     sha256_text,
     utc_now_iso,
 )
+from pharmashield.exceptions import IntegrityViolationError
 from pharmashield.retrieval.contracts import RetrievalQuery
 from pharmashield.retrieval.sqlite_adapter import SQLiteEvidenceRetriever
 from pharmashield.storage import initialize_database

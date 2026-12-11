@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import uuid
 from pathlib import Path
@@ -12,7 +11,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from pharmashield.agents.ollama_adapter import OllamaSettings
-from pharmashield.exceptions import DataValidationError, IntegrityViolationError
+from pharmashield.exceptions import DataValidationError
 from pharmashield.retrieval.contracts import (
     IndexingResult,
     ParsedEvidenceDocument,
