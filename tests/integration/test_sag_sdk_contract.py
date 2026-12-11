@@ -48,7 +48,7 @@ def test_sag_015_public_operation_and_search_contracts() -> None:
         descriptor=SourceDescriptor(
             data_source_id=data_source_id,
             source_id=source_id,
-            source_type="pharmashield_evidence",
+            source_type="text",
         ),
     )
     operation = ProcessSourceRequest(
