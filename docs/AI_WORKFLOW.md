@@ -11,7 +11,7 @@ This module coordinates a read-only recall investigation over evidence already p
 - `agents/ollama_adapter.py`: local-loopback-only Ollama chat and embedding client.
 - `agents/replanning.py`: query-only bounded replanning policy (maximum two rounds).
 - `retrieval/contracts.py`: evidence/retrieval Pydantic contracts and adapter protocol.
-- `retrieval/sag_adapter.py`: local SAG SDK adapter with per-case data directories and source rebinding.
+- `retrieval/sag_adapter.py`: local SAG SDK adapter with per-case data directories, per-input operation isolation, and source rebinding.
 - `retrieval/sqlite_adapter.py`: read-only lexical fallback over persisted repositories.
 - `retrieval/fallback.py`: SAG-first retrieval with SQLite fallback.
 - `retrieval/factory.py`: default composition helper.
@@ -83,7 +83,7 @@ No cloud provider fallback exists. The workflow does not need Ollama to perform 
 ## Current limitations
 
 - The workflow writes the final typed snapshot through the existing investigations repository. It does not currently configure a LangGraph checkpointer or resume an interrupted graph.
-- SAG's SDK calls are lazy-loaded and the automated test suite uses no live SAG server or model. Validate the pinned SDK, local Ollama chat/embedding compatibility, citations, Windows installation, and cold/warm behavior on the judging machine before calling SAG integration fully verified.
+- CI installs the exact pinned `zleap-sag==0.15.0` SDK and smoke-tests its public contracts and local engine startup without calling model endpoints. This does not prove live Ollama chat/embedding compatibility, real extraction/retrieval quality, Windows installation, or cold/warm performance; those still require rehearsal on the judging laptop.
 - The graph is an application service and has not yet been wired into Streamlit.
 - The Ollama adapter exposes a separate embedding operation, but this graph uses SAG's configured local embedding path rather than directly calling `embed`.
 
@@ -96,4 +96,4 @@ python -m pytest -v
 python -m ruff check .
 ```
 
-The unit/integration suite uses mocked Ollama HTTP responses and file-backed temporary SQLite databases. It does not require a running local model or SAG installation.
+The unit/integration suite uses mocked Ollama HTTP responses and file-backed temporary SQLite databases. The SAG SDK smoke test uses the real pinned package and embedded storage, but does not require a running local model.

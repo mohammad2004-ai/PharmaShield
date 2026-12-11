@@ -86,7 +86,7 @@ class SAGEvidenceRetriever:
 
     SAG's local SQLite/LanceDB workspace is physically separated by a SHA-256
     directory derived from case_id. The adapter uses the public DataEngine API
-    and deterministic source IDs so repeated indexing requests are idempotent.
+    and deterministic source identifiers so repeated indexing requests are idempotent.
     """
 
     def __init__(
@@ -185,6 +185,9 @@ class SAGEvidenceRetriever:
                     fence_scope=data_source_id,
                     fence_token=1,
                     owner_id="pharmashield-local",
+                    # Each persisted evidence document is an independent SAG input.
+                    # A case can contain many sources inside the same data_source_id.
+                    isolation="input",
                 ),
                 source=TextSource(
                     text=rendered,
