@@ -194,7 +194,7 @@ class SAGEvidenceRetriever:
                     descriptor=SourceDescriptor(
                         data_source_id=data_source_id,
                         source_id=source_id,
-                        source_type="pharmashield_evidence",
+                        source_type="text",
                     ),
                 ),
             )
