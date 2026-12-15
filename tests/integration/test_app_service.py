@@ -43,7 +43,11 @@ def test_concurrent_duplicate_submission_is_atomic(tmp_path):
     assert len(app.storage.evidence_records.list_by_case(case.case_id)) == 1
 
 
-@pytest.mark.parametrize("text", ["", "  ", "x" * (25 * 1024 * 1024 + 1)])
+@pytest.mark.parametrize(
+    "text",
+    ["", "  ", "x" * (25 * 1024 * 1024 + 1)],
+    ids=["empty", "whitespace", "oversized_25mib"],
+)
 def test_invalid_or_oversized_intake_rejected(tmp_path, text):
     app = PharmaShieldApplication(tmp_path)
     case = app.create_case("Synthetic intake")

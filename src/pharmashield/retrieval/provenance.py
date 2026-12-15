@@ -151,6 +151,55 @@ def load_persisted_evidence_document(
         raise IntegrityViolationError(
             f"Evidence {evidence_id!r} failed persisted evidence_content_sha256 verification."
         )
+    if isinstance(metadata, dict) and "evidence_digests" in metadata:
+        digests = metadata["evidence_digests"]
+        if not isinstance(digests, dict):
+            raise IntegrityViolationError(
+                f"Evidence {evidence_id!r} source document has malformed evidence_digests."
+            )
+        expected_digest = digests.get(evidence_id)
+        if not isinstance(expected_digest, str) or not hmac.compare_digest(
+            expected_digest, content_sha256
+        ):
+            raise IntegrityViolationError(
+                f"Evidence {evidence_id!r} failed source-document digest reconstruction check."
+            )
+    if isinstance(metadata, dict) and isinstance(metadata.get("original_utf8"), str):
+        # When full original UTF-8 source text is retained on synthetic CSV/catalog documents,
+        # reparse and verify this evidence record matches the canonical source bytes.
+        raw_bytes = metadata["original_utf8"].encode("utf-8")
+        if document.source_type == "synthetic_csv" and record.record_type in {
+            "receipt",
+            "transfer",
+            "distribution",
+            "inventory_balance",
+        }:
+            from pharmashield.ingestion.inventory_csv import parse_inventory_balance_csv
+            from pharmashield.ingestion.trace_csv import parse_relationship_csv
+
+            parser_fn = (
+                parse_inventory_balance_csv
+                if record.record_type == "inventory_balance"
+                else parse_relationship_csv
+            )
+            try:
+                rebuilt_rows = {
+                    r.evidence_id: r
+                    for r in parser_fn(raw_bytes, document=document, case_id=case_id)
+                }
+            except DataValidationError as exc:
+                raise IntegrityViolationError(
+                    f"Evidence {evidence_id!r} CSV source failed reconstruction: {exc}"
+                ) from exc
+            matched_row = rebuilt_rows.get(evidence_id)
+            if (
+                matched_row is None
+                or matched_row.original_payload_json != record.original_payload_json
+                or matched_row.normalized_payload_json != record.normalized_payload_json
+            ):
+                raise IntegrityViolationError(
+                    f"Evidence {evidence_id!r} payload diverges from original CSV source bytes."
+                )
 
     try:
         return ParsedEvidenceDocument(

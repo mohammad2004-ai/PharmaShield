@@ -21,6 +21,7 @@ from pharmashield.retrieval.provenance import revalidate_retrieved_evidence
 from pharmashield.services import (
     InventoryReconciliationService,
     RecallIntelligenceService,
+    RecallReferenceMatchingService,
     RecallSupplyChainMatchingService,
     TraceService,
 )
@@ -79,8 +80,11 @@ sessions = demo.sessions if demo is not None else operator_sessions(secret_fp)
 
 with st.sidebar:
     st.header("Cases")
+    launcher_sid = os.environ.get("PHARMASHIELD_LAUNCHER_SESSION_ID")
+    if launcher_sid:
+        st.caption(f"Launcher session: `{launcher_sid}`")
     if demo is not None:
-        variant = st.selectbox("Synthetic recall bundle", ["A", "B"])
+        variant = st.selectbox("Synthetic recall bundle", ["A", "B", "REF"])
         if st.button("Create synthetic recall bundle"):
             demo.seed(variant)
             st.rerun()
@@ -92,6 +96,12 @@ with st.sidebar:
                 st.rerun()
             except DataValidationError as exc:
                 st.error(str(exc))
+    if st.button("Load synthetic reference dataset"):
+        try:
+            app.load_synthetic_reference_scenario()
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Could not load synthetic reference dataset: {exc}")
     cases = app.storage.cases.list_all()
     if not cases:
         st.info("Create a synthetic case to begin.")
@@ -101,6 +111,18 @@ with st.sidebar:
     )
     st.code(case.case_id)
     st.caption(f"Case status: {case.status.value}")
+    try:
+        lifecycle_events = [
+            e.model_dump(mode="json")
+            for e in app.lifecycle_audit.list_events(case_id=case.case_id)
+        ]
+        wf_state = RecallReferenceMatchingService(app.storage).determine_lifecycle_state(
+            case_id=case.case_id,
+            lifecycle_events=lifecycle_events,
+        )
+        st.caption(f"Workflow state: `{wf_state}`")
+    except Exception:
+        pass
     st.caption("Model conclusions always require qualified human review.")
 
 (
@@ -188,6 +210,7 @@ with source_tab:
                 "File role",
                 [
                     "Recall notice (openFDA JSON)",
+                    "Product catalog (synthetic JSON)",
                     "Supply-chain trace (CSV)",
                     "Inventory balance (CSV)",
                     "Evidence document (PDF)",
@@ -209,6 +232,9 @@ with source_tab:
                             st.success(
                                 f"Ingested {len(res.products)} recall product(s) from {fname}."
                             )
+                        elif file_kind.startswith("Product catalog"):
+                            rows = app.ingest_product_catalog_json(case.case_id, raw_bytes, fname)
+                            st.success(f"Ingested {len(rows)} catalog product(s) from {fname}.")
                         elif file_kind.startswith("Supply-chain trace"):
                             rows = app.ingest_trace_csv(case.case_id, raw_bytes, fname)
                             st.success(f"Ingested {len(rows)} trace edge record(s) from {fname}.")
@@ -409,6 +435,20 @@ with impact_tab:
                 )
             with st.expander("Full recall matching breakdown"):
                 st.json(matching.model_dump(mode="json"))
+
+            ref_matching = RecallReferenceMatchingService(app.storage).assess_case(
+                case_id=case.case_id
+            )
+            st.markdown("**Multi-rule recall reference & confidence evaluation**")
+            st.caption(f"Summary counts: `{ref_matching.summary_counts}`")
+            for finding in ref_matching.findings:
+                label_id = finding.lot_or_batch_id or finding.recall_number or finding.finding_id
+                st.write(
+                    f"- `{finding.classification}` (`{finding.confidence}`, rule "
+                    f"`{finding.rule_id}`) · **{label_id}** — {finding.rationale}"
+                )
+            with st.expander("Full multi-rule reference matching JSON"):
+                st.json(ref_matching.model_dump(mode="json"))
         except Exception as exc:
             st.error(f"Recall matching failed: {exc}")
     else:
@@ -495,24 +535,51 @@ with recall_tab:
                                 st.error(f"Credential rejected. Diagnostic: {ref}")
             else:
                 ctx = st.session_state[s_key]
+                if st.button("Lock human review", key="operator-lock"):
+                    sessions.logout(ctx)
+                    del st.session_state[s_key]
+                    st.rerun()
+                active_appr = app.storage.approvals.get_active_for_plan(latest_plan.plan_id)
+                finalized_op = active_appr is not None and active_appr.decision in {
+                    ApprovalDecision.APPROVE,
+                    ApprovalDecision.REJECT,
+                }
                 with st.form("operator-decision"):
-                    dec = st.selectbox("Decision", ["REQUEST_MORE_EVIDENCE", "REJECT", "APPROVE"])
-                    rsn = st.text_area("Review reason")
-                    if st.form_submit_button("Submit human decision"):
-                        try:
-                            app.submit_human_decision(
-                                case.case_id,
-                                latest_plan.plan_id,
-                                authorizer=sessions,
-                                context=ctx,
-                                decision=ApprovalDecision(dec),
-                                reason=rsn,
+                    dec = st.selectbox(
+                        "Decision",
+                        ["REQUEST_MORE_EVIDENCE", "REJECT", "APPROVE"],
+                        disabled=finalized_op,
+                    )
+                    rsn = st.text_area("Review reason", disabled=finalized_op)
+                    confirmed_op = st.checkbox(
+                        "I reviewed this exact synthetic plan, source references and quantity.",
+                        disabled=finalized_op,
+                    )
+                    if st.form_submit_button("Submit human decision", disabled=finalized_op):
+                        if not confirmed_op or not rsn.strip():
+                            st.error(
+                                "Confirm plan review and enter a non-empty reason before deciding."
                             )
-                            st.rerun()
-                        except Exception as exc:
-                            st.error(f"Decision rejected: {exc}")
+                        else:
+                            try:
+                                app.submit_human_decision(
+                                    case.case_id,
+                                    latest_plan.plan_id,
+                                    authorizer=sessions,
+                                    context=ctx,
+                                    decision=ApprovalDecision(dec),
+                                    reason=rsn,
+                                )
+                                st.rerun()
+                            except Exception as exc:
+                                st.error(f"Decision rejected: {exc}")
                 active_appr = app.storage.approvals.get_active_for_plan(latest_plan.plan_id)
                 st.write("Active approval:", active_appr.decision.value if active_appr else "NONE")
+                if active_appr is not None:
+                    st.caption(
+                        f"Actor `{active_appr.approver_id}` · `{active_appr.decided_at}` · "
+                        f"Reason: {active_appr.reason or 'N/A'}"
+                    )
                 if st.button(
                     "Execute approved synthetic hold",
                     disabled=not (active_appr and active_appr.decision == ApprovalDecision.APPROVE),
@@ -525,6 +592,20 @@ with recall_tab:
                         st.rerun()
                     except Exception as exc:
                         st.error(f"Execution blocked: {exc}")
+                existing_tasks = app.storage.containment_tasks.list_by_plan(latest_plan.plan_id)
+                for t in existing_tasks:
+                    st.success(
+                        f"SYNTHETIC HOLD TASK {t.status.value}: {t.quantity_text} {t.unit} · "
+                        f"{t.target_batch_id} @ {t.target_facility_id} (`{t.task_id}`)"
+                    )
+                if existing_tasks and st.button("Mark synthetic containment simulation completed"):
+                    try:
+                        app.acknowledge_synthetic_containment(
+                            case.case_id, latest_plan.plan_id, verifier=sessions.verifier(ctx)
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Completion acknowledgment blocked: {exc}")
 
 with audit_tab:
     st.subheader("Investigation history, audit trail & final report")

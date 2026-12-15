@@ -17,6 +17,7 @@ from pharmashield.app.containment_planner import (
 from pharmashield.audit.lifecycle import LifecycleAuditLog
 from pharmashield.config import StorageConfig
 from pharmashield.domain import (
+    PRODUCT_CATALOG_SOURCE_TYPE,
     ApprovalDecision,
     ApprovalRequest,
     CaseRecord,
@@ -26,8 +27,10 @@ from pharmashield.domain import (
     PlanRecord,
     SourceDocumentRecord,
     TaskStatus,
+    parse_product_catalog_json,
     utc_now_iso,
 )
+from pharmashield.domain.recall_reference import MAX_CATALOG_BYTES
 from pharmashield.exceptions import (
     DataValidationError,
     IntegrityViolationError,
@@ -39,7 +42,10 @@ from pharmashield.ingestion import (
     parse_xlsx_workbook,
 )
 from pharmashield.ingestion.inventory_csv import MAX_INVENTORY_CSV_BYTES
-from pharmashield.ingestion.openfda_drug_enforcement import MAX_OPENFDA_RESPONSE_BYTES
+from pharmashield.ingestion.openfda_drug_enforcement import (
+    MAX_OPENFDA_RESPONSE_BYTES,
+    parse_openfda_drug_enforcement_response,
+)
 from pharmashield.ingestion.pdf_document import MAX_PDF_BYTES
 from pharmashield.ingestion.trace_csv import MAX_RELATIONSHIP_CSV_BYTES
 from pharmashield.ingestion.xlsx_workbook import MAX_XLSX_BYTES
@@ -56,6 +62,7 @@ from pharmashield.services import (
     ApprovalGateway,
     InventoryReconciliationService,
     RecallIntelligenceService,
+    RecallReferenceMatchingService,
     RecallSupplyChainMatchingService,
     TraceService,
 )
@@ -150,8 +157,13 @@ class PharmaShieldApplication:
 
     @staticmethod
     def _clean_filename(filename: str) -> str:
-        label = Path(filename.replace("\\", "/")).name
-        if not label or len(label) > 200:
+        if not isinstance(filename, str) or any(ord(ch) < 32 for ch in filename):
+            raise DataValidationError("Source filename contains invalid control characters.")
+        normalized = filename.replace("\\", "/").strip()
+        if normalized.endswith(("/.", "/..")) or normalized in {".", ".."}:
+            raise DataValidationError("Source filename is invalid.")
+        label = Path(normalized).name.strip()
+        if not label or label in {".", ".."} or len(label) > 200:
             raise DataValidationError("Source filename is invalid.")
         return label
 
@@ -278,7 +290,7 @@ class PharmaShieldApplication:
 
         now = utc_now_iso()
         doc_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{case_id}:doc:{source_type}:{digest}"))
-        document = SourceDocumentRecord(
+        temp_document = SourceDocumentRecord(
             document_id=doc_id,
             case_id=case_id,
             source_type=source_type,
@@ -288,7 +300,30 @@ class PharmaShieldApplication:
             media_type=media_type,
             imported_at=now,
         )
-        records = parser(content, document=document, case_id=case_id)
+        records = parser(content, document=temp_document, case_id=case_id)
+        evidence_digests = {}
+        for row in records:
+            canonical = json.dumps(
+                {
+                    "normalized": json.loads(row.normalized_payload_json),
+                    "original": json.loads(row.original_payload_json),
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            evidence_digests[row.evidence_id] = hashlib.sha256(
+                canonical.encode("utf-8")
+            ).hexdigest()
+        doc_meta: dict[str, Any] = {"evidence_digests": evidence_digests}
+        if (
+            source_type in {"synthetic_csv", PRODUCT_CATALOG_SOURCE_TYPE}
+            and len(content) <= 1_048_576
+        ):
+            doc_meta["original_utf8"] = content.decode("utf-8-sig")
+        document = temp_document.model_copy(
+            update={"metadata_json": json.dumps(doc_meta, ensure_ascii=False, sort_keys=True)}
+        )
         with self.storage.db.transaction() as conn:
             if self.storage.source_documents.get_by_id(document.document_id, conn=conn) is None:
                 self.storage.source_documents.create(document, conn=conn)
@@ -319,7 +354,7 @@ class PharmaShieldApplication:
         filename: str = "recall-notice.json",
         source_uri: str | None = None,
     ):
-        """Ingest a SHA-256-verified openFDA-format recall JSON notice into a case."""
+        """Atomically ingest a SHA-256-verified openFDA-format recall JSON notice into a case."""
         self._require_case(case_id)
         if not isinstance(content, bytes) or not content:
             raise DataValidationError("Recall JSON content must be non-empty bytes.")
@@ -331,22 +366,45 @@ class PharmaShieldApplication:
         doc_id = str(
             uuid.uuid5(uuid.NAMESPACE_URL, f"{case_id}:doc:openfda:{digest}")
         )
-        existing = self.storage.source_documents.get_by_case_and_sha256(case_id, digest)
-        if existing is None:
-            doc = self.storage.source_documents.create(
-                SourceDocumentRecord(
-                    document_id=doc_id,
-                    case_id=case_id,
-                    source_type="openfda_drug_enforcement_json",
-                    source_uri=source_uri or f"upload://{case_id}/{label}",
-                    filename=label,
-                    sha256=digest,
-                    media_type="application/json",
-                    imported_at=now,
-                )
+        temp_doc = SourceDocumentRecord(
+            document_id=doc_id,
+            case_id=case_id,
+            source_type="openfda_drug_enforcement_json",
+            source_uri=source_uri or f"upload://{case_id}/{label}",
+            filename=label,
+            sha256=digest,
+            media_type="application/json",
+            imported_at=now,
+        )
+        # Validate and parse before touching SQLite so invalid JSON never leaves orphan docs.
+        parsed_intake = parse_openfda_drug_enforcement_response(
+            content, document=temp_doc, case_id=case_id
+        )
+        evidence_digests = {}
+        for row in parsed_intake.evidence_records:
+            canonical = json.dumps(
+                {
+                    "normalized": json.loads(row.normalized_payload_json),
+                    "original": json.loads(row.original_payload_json),
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
             )
-        else:
-            doc = existing
+            evidence_digests[row.evidence_id] = hashlib.sha256(
+                canonical.encode("utf-8")
+            ).hexdigest()
+        doc_meta: dict[str, Any] = {"evidence_digests": evidence_digests}
+        if len(content) <= 1_048_576:
+            doc_meta["original_utf8"] = content.decode("utf-8-sig")
+        candidate_doc = temp_doc.model_copy(
+            update={"metadata_json": json.dumps(doc_meta, ensure_ascii=False, sort_keys=True)}
+        )
+
+        existing = self.storage.source_documents.get_by_case_and_sha256(case_id, digest)
+        doc = existing if existing is not None else self.storage.source_documents.create(
+            candidate_doc
+        )
         assessment = RecallIntelligenceService(self.storage).ingest_openfda_response(
             content,
             document_id=doc.document_id,
@@ -369,6 +427,56 @@ class PharmaShieldApplication:
             details={"evidence_ids": [p.evidence_id for p in assessment.products]},
         )
         return assessment
+
+    def ingest_product_catalog_json(
+        self,
+        case_id: str,
+        content: bytes,
+        filename: str = "product-catalog.json",
+        source_uri: str | None = None,
+    ) -> list[EvidenceRecord]:
+        _, records = self._ingest_structured_file(
+            case_id=case_id,
+            content=content,
+            filename=filename,
+            source_type=PRODUCT_CATALOG_SOURCE_TYPE,
+            media_type="application/json",
+            max_bytes=MAX_CATALOG_BYTES,
+            parser=parse_product_catalog_json,
+            source_uri=source_uri,
+        )
+        return records
+
+    def load_synthetic_reference_scenario(
+        self, *, scenario_dir: Path | None = None, case_title: str | None = None
+    ) -> CaseRecord:
+        """Load the versioned synthetic recall reference scenario and record audit events."""
+        case = RecallReferenceMatchingService(self.storage).load_synthetic_reference_scenario(
+            scenario_dir=scenario_dir, case_title=case_title
+        )
+        self.lifecycle_audit.record(
+            event_type="CASE_CREATED",
+            case_id=case.case_id,
+            details={"title": case.title, "synthetic_reference_scenario": True},
+        )
+        for doc in self.storage.source_documents.list_by_case(case.case_id):
+            self.lifecycle_audit.record(
+                event_type="DOCUMENT_INGESTED",
+                case_id=case.case_id,
+                details={
+                    "document_id": doc.document_id,
+                    "source_type": doc.source_type,
+                    "filename": doc.filename,
+                    "sha256": doc.sha256,
+                },
+            )
+        ev_ids = [r.evidence_id for r in self.storage.evidence_records.list_by_case(case.case_id)]
+        self.lifecycle_audit.record(
+            event_type="EVIDENCE_PERSISTED",
+            case_id=case.case_id,
+            details={"evidence_ids": ev_ids},
+        )
+        return case
 
     def ingest_trace_csv(
         self,
@@ -625,30 +733,66 @@ class PharmaShieldApplication:
         reason: str,
     ):
         plan = self._require_case_plan(case_id, plan_id)
-        if not reason or not reason.strip():
-            raise DataValidationError("A human review reason is required.")
-        selected = ApprovalDecision(decision)
         actor_id = getattr(context, "actor_id", None) or "unknown"
-        with self.storage.db.transaction() as conn:
-            approval = ApprovalGateway(self.storage, authorizer=authorizer).submit_decision(
-                ApprovalRequest(
-                    approval_id=str(uuid.uuid4()),
-                    plan_id=plan.plan_id,
-                    plan_sha256=plan.plan_sha256,
-                    evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
-                    approver_id=actor_id,
-                    decision=selected,
-                    reason=reason.strip(),
-                ),
-                context=context,
-                conn=conn,
+        try:
+            if not reason or not reason.strip():
+                raise DataValidationError("A human review reason is required.")
+            selected = ApprovalDecision(decision)
+            request = ApprovalRequest(
+                approval_id=str(uuid.uuid4()),
+                plan_id=plan.plan_id,
+                plan_sha256=plan.plan_sha256,
+                evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
+                approver_id=actor_id,
+                decision=selected,
+                reason=reason.strip(),
             )
-            status = {
-                ApprovalDecision.APPROVE: CaseStatus.APPROVED,
-                ApprovalDecision.REJECT: CaseStatus.REJECTED,
-                ApprovalDecision.REQUEST_MORE_EVIDENCE: CaseStatus.AWAITING_APPROVAL,
-            }[selected]
-            self.storage.cases.update_status(case_id, status, conn=conn)
+            from pharmashield.exceptions import ApprovalAuthorizationError
+            from pharmashield.services import ActorSource, ApprovalSubmissionContext
+
+            if (
+                not isinstance(context, ApprovalSubmissionContext)
+                or context.actor_source != ActorSource.HUMAN_SESSION
+                or (
+                    authorizer is not None
+                    and not authorizer.verify_approver(request=request, context=context).authorized
+                )
+            ):
+                raise ApprovalAuthorizationError(
+                    "Unauthorized or non-human actor denied at human review boundary."
+                )
+            with self.storage.db.transaction() as conn:
+                existing = self.storage.approvals.get_active_for_plan(plan.plan_id, conn=conn)
+                if existing is not None and existing.decision in {
+                    ApprovalDecision.APPROVE,
+                    ApprovalDecision.REJECT,
+                }:
+                    raise IntegrityViolationError(
+                        f"Plan {plan.plan_id!r} already has a recorded {existing.decision.value} "
+                        "decision and cannot be silently overwritten."
+                    )
+                approval = ApprovalGateway(self.storage, authorizer=authorizer).submit_decision(
+                    request,
+                    context=context,
+                    conn=conn,
+                )
+                status = {
+                    ApprovalDecision.APPROVE: CaseStatus.APPROVED,
+                    ApprovalDecision.REJECT: CaseStatus.REJECTED,
+                    ApprovalDecision.REQUEST_MORE_EVIDENCE: CaseStatus.AWAITING_APPROVAL,
+                }[selected]
+                self.storage.cases.update_status(case_id, status, conn=conn)
+        except Exception as exc:
+            self.lifecycle_audit.record(
+                event_type="HUMAN_DECISION_FAILED",
+                actor_id=str(actor_id),
+                case_id=case_id,
+                investigation_id=plan.investigation_id,
+                plan_id=plan.plan_id,
+                evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
+                details={"error_type": type(exc).__name__, "reason": str(exc)},
+            )
+            raise
 
         event_type = {
             ApprovalDecision.APPROVE: "HUMAN_APPROVED",
@@ -740,6 +884,44 @@ class PharmaShieldApplication:
         )
         return tasks
 
+    def acknowledge_synthetic_containment(
+        self,
+        case_id: str,
+        plan_id: str,
+        *,
+        verifier: Any,
+        actor_id: str = "human-operator",
+    ) -> list[ContainmentTaskRecord]:
+        """Record explicit human completion acknowledgment of created synthetic hold tasks."""
+        plan = self._require_case_plan(case_id, plan_id)
+        approval = self.storage.approvals.verify_execution_approval(
+            plan_id, verify_approver=verifier
+        )
+        tasks = self.storage.containment_tasks.list_by_plan(plan_id)
+        if not tasks:
+            raise IntegrityViolationError(
+                "Cannot mark synthetic containment completed before hold tasks are created."
+            )
+        existing_done = [
+            e
+            for e in self.lifecycle_audit.list_events(case_id=case_id)
+            if e.event_type == "SYNTHETIC_CONTAINMENT_COMPLETED" and e.plan_id == plan_id
+        ]
+        if not existing_done:
+            self.lifecycle_audit.record(
+                event_type="SYNTHETIC_CONTAINMENT_COMPLETED",
+                actor_id=approval.approver_id or actor_id,
+                case_id=case_id,
+                investigation_id=plan.investigation_id,
+                plan_id=plan.plan_id,
+                evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
+                details={
+                    "task_ids": [t.task_id for t in tasks],
+                    "synthetic_simulation_only": True,
+                },
+            )
+        return tasks
+
     def build_investigation_report(self, case_id: str) -> dict[str, Any]:
         """Build a traceable report linking Case -> Evidence -> Investigation -> Plan -> Audit."""
         case = self._require_case(case_id)
@@ -781,6 +963,10 @@ class PharmaShieldApplication:
             if has_recall
             else None
         )
+        ref_service = RecallReferenceMatchingService(self.storage)
+        reference_matching = (
+            ref_service.assess_case(case_id=case_id) if has_recall else None
+        )
         containment_audit = [
             e.model_dump(mode="json")
             for e in self.storage.audit_logs.list_events()
@@ -790,10 +976,15 @@ class PharmaShieldApplication:
             e.model_dump(mode="json")
             for e in self.lifecycle_audit.list_events(case_id=case_id)
         ]
+        lifecycle_state = ref_service.determine_lifecycle_state(
+            case_id=case_id,
+            lifecycle_events=lifecycle_audit,
+        )
 
         return {
             "generated_at": utc_now_iso(),
             "synthetic_exercise_only": True,
+            "workflow_lifecycle_state": lifecycle_state,
             "case": case.model_dump(mode="json"),
             "source_documents": [d.model_dump(mode="json") for d in documents],
             "validated_evidence": validated_evidence,
@@ -801,6 +992,9 @@ class PharmaShieldApplication:
             "trace_graph": trace_graph.model_dump(mode="json"),
             "inventory_assessment": inventory.model_dump(mode="json"),
             "recall_matching": matching.model_dump(mode="json") if matching else None,
+            "recall_reference_matching": (
+                reference_matching.model_dump(mode="json") if reference_matching else None
+            ),
             "plans": plans,
             "verifications": verifications,
             "approvals": approvals,
