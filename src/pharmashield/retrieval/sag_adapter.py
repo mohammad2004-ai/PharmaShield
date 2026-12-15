@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import os
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -70,6 +72,22 @@ class SAGSettings(BaseModel):
         )
 
 
+def _windows_safe_data_dir(data_dir: Path) -> str:
+    """Return a compact Windows path so LanceDB/SQLite lockfiles never exceed MAX_PATH."""
+    if os.name != "nt":
+        return str(data_dir)
+    resolved = data_dir.resolve()
+    resolved_str = str(resolved)
+    if len(resolved_str) < 130:
+        return str(data_dir)
+    resolved.mkdir(parents=True, exist_ok=True)
+    buf = ctypes.create_unicode_buffer(1024)
+    if ctypes.windll.kernel32.GetShortPathNameW(resolved_str, buf, 1024):
+        if buf.value and len(buf.value) < len(resolved_str):
+            return buf.value
+    return str(data_dir)
+
+
 def _field(value: object, name: str) -> Any:
     """Read a field from a mapping, Pydantic object, or ordinary object."""
     if isinstance(value, dict):
@@ -111,8 +129,12 @@ class SAGEvidenceRetriever:
         return str(uuid.uuid5(_NAMESPACE, f"case:{case_id}:evidence:{evidence_id}"))
 
     def _case_data_dir(self, case_id: str) -> Path:
-        key = hashlib.sha256(case_id.encode("utf-8")).hexdigest()
-        return self._settings.index_path / key
+        full_key = hashlib.sha256(case_id.encode("utf-8")).hexdigest()
+        legacy = self._settings.index_path / full_key
+        if legacy.exists():
+            return legacy
+        # Use a compact 16-hex prefix so zleap-sag's lockfile stays within Windows MAX_PATH.
+        return self._settings.index_path / full_key[:16]
 
     def _engine_config(self, case_id: str):
         if (
@@ -134,7 +156,7 @@ class SAGEvidenceRetriever:
         openai_base_url = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
         return EngineConfig(
             storage_mode="normal",
-            data_dir=str(self._case_data_dir(case_id)),
+            data_dir=_windows_safe_data_dir(self._case_data_dir(case_id)),
             llm=LLMConfig(
                 api_key="ollama",
                 base_url=openai_base_url,
@@ -197,7 +219,7 @@ class SAGEvidenceRetriever:
                     idempotency_key=f"pharmashield:{source_id}:{operation_id}",
                     request_digest=digest,
                     fence_scope=data_source_id,
-                    fence_token=1,
+                    fence_token=time.time_ns(),
                     owner_id="pharmashield-local",
                     # Each persisted evidence document is an independent SAG input.
                     # A case can contain many sources inside the same data_source_id.
@@ -216,6 +238,28 @@ class SAGEvidenceRetriever:
                 self._engine_config(document.case_id),
                 data_source_id=data_source_id,
             ) as engine:
+                source_state_fn = getattr(engine, "source_state", None)
+                existing_state = (
+                    await source_state_fn(source_id) if callable(source_state_fn) else None
+                )
+                if (
+                    existing_state is not None
+                    and _field(existing_state, "status") == "ready"
+                    and (_field(existing_state, "chunk_count") or 0) >= 1
+                ):
+                    operation["result"] = {
+                        "status": "reused_ready",
+                        "source_id": source_id,
+                        "chunk_count": _field(existing_state, "chunk_count"),
+                    }
+                    record_operation(operation)
+                    return IndexingResult(
+                        case_id=document.case_id,
+                        evidence_id=document.evidence_id,
+                        status="INDEXED",
+                        backend="sag",
+                    )
+
                 def observe(event):
                     operation["stage_events"].append(event.model_dump(mode="json"))
                     record_operation(operation)
