@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from pharmashield.diagnostics import record_failure
+
 ModelT = TypeVar("ModelT", bound=BaseModel)
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -124,6 +126,8 @@ class OllamaAdapter:
         payload = {
             "model": model,
             "stream": False,
+            "think": False,
+            "options": {"temperature": 0, "num_predict": 1024},
             "format": schema,
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -133,6 +137,10 @@ class OllamaAdapter:
         response = await self._request("POST", "/api/chat", json=payload)
         try:
             body = response.json()
+            if isinstance(body, dict) and (
+                body.get("done") is False or body.get("done_reason") == "length"
+            ):
+                raise ValueError("Model generation was incomplete or truncated.")
             content = body["message"]["content"]
             if not isinstance(content, str):
                 raise TypeError("message.content is not a string")
@@ -141,8 +149,14 @@ class OllamaAdapter:
             decoded = json.loads(content)
             return response_model.model_validate(decoded)
         except (KeyError, TypeError, ValueError, ValidationError) as exc:
+            diagnostic_id = record_failure(exc, context={
+                "stage": "model_response_validation",
+                "response_model": response_model.__name__,
+                "raw_response": response.text,
+            })
             raise OllamaResponseError(
-                "Ollama did not return a response matching the requested JSON schema."
+                "Ollama did not return the requested JSON schema. "
+                f"Private diagnostic reference: {diagnostic_id}."
             ) from exc
 
     async def embed(self, text: str) -> list[float]:
@@ -176,6 +190,8 @@ class OllamaAdapter:
         try:
             response = await self._request("GET", "/api/tags")
             body = response.json()
+            if not isinstance(body, dict) or not isinstance(body.get("models", []), list):
+                raise OllamaResponseError("Invalid local model inventory response.")
             models = body.get("models", [])
             names = {
                 item.get("name")
@@ -196,7 +212,7 @@ class OllamaAdapter:
                 configured_embedding_model=embedding_ready,
                 message="Local Ollama service is reachable.",
             )
-        except (OllamaUnavailableError, OllamaResponseError):
+        except (OllamaUnavailableError, OllamaResponseError, ValueError, TypeError):
             return OllamaHealth(
                 available=False,
                 configured_chat_model=False,

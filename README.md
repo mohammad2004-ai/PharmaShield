@@ -12,7 +12,15 @@ The repository includes a verified storage, provenance, approval, audit, determi
 
 Recall intelligence now imports saved openFDA Drug Enforcement JSON responses, persists product-level records with source provenance, and extracts literal Lot/Batch candidates from code_info. These candidates remain POTENTIAL and require corroborating same-batch evidence; the adapter does not fetch the API live or issue public alerts. FDA's reported status is retained only as a source snapshot, not a live lifecycle indicator.
 
-This is **not yet an end-to-end runnable application**. General PDF/XLSX parsing, direct/live openFDA fetching, curated scenario fixtures, LangGraph workflow wiring, SAG/Ollama integration, Streamlit UI, full Windows-laptop verification, and the complete end-to-end user workflow remain incomplete or gated. Plan schema version 1 is legacy compatibility only and does not provide inventory-impact verification; new containment plans must use schema version 2. Do not expose the executor as an application feature until the remaining security review is closed.
+The local Streamlit application now connects case creation, synthetic UTF-8 text intake,
+source/evidence persistence, the existing LangGraph investigation, real local SAG/Ollama
+processing, source-validated retrieval, and persisted investigation history. The product
+path requires SAG and reports incomplete analysis on vector/model failure; it does not
+silently substitute lexical retrieval. Live acceptance is recorded separately from unit tests
+in the final delivery report; this prototype must not be described as production-ready.
+General PDF/XLSX UI ingestion, live openFDA fetching and containment execution in the UI
+remain outside this release candidate. Existing deterministic CSV adapters and approval
+services remain available through their tested Python interfaces.
 
 ## Core workflow
 
@@ -33,7 +41,8 @@ This is **not yet an end-to-end runnable application**. General PDF/XLSX parsing
 - LangGraph workflow orchestration
 - **SAG (SQL-Retrieval Augmented Generation)** through the `zleap-sag` Python engine for event/entity-based evidence indexing and multi-hop retrieval; adoption is gated by a local integration benchmark
 - Ollama for local-only LLM and embedding model serving through its OpenAI-compatible local API
-- Local instruction and embedding models selected through comparative project-specific evaluation (no final model pair is selected yet)
+- Local demonstration models: `qwen3:4b-instruct` and `bge-m3:latest` (operator-approved;
+  comparative quality/hardware benchmarking is not claimed)
 - SQLite for PharmaShield operational records and approvals; SAG's default knowledge index uses its own SQLite + LanceDB local storage
 - Pydantic for validated schemas
 - JSON for versioned synthetic scenario fixtures and JSONL for append-only audit events
@@ -100,7 +109,9 @@ ollama --version
 ollama list
 ~~~
 
-The final model and exact pull command will be documented after the model evaluation gate is completed. The application must check model availability at startup and display a clear actionable error if the model is missing.
+The scripts use the already-installed `qwen3:4b-instruct` and `bge-m3:latest` models.
+No weights are downloaded automatically. Analysis checks the local service and both model
+tags before starting; missing models leave the investigation unavailable.
 
 ### 4. Run tests
 
@@ -111,7 +122,35 @@ ruff check .
 
 ### 5. Run the application
 
-The application entry point will be added during implementation. This section will be updated with the exact command after the UI bootstrap is committed.
+From an ordinary, non-administrator PowerShell opened by the operator:
+
+```powershell
+& .\scripts\start-demo.ps1
+```
+
+Open http://127.0.0.1:8501. Create a synthetic case, persist synthetic text, then run the real
+investigation. Findings remain subject to human review. The interface is local-only and
+does not expose approvals, containment execution, or external notification actions.
+
+The script sets `PYTHONPATH=src` and the approved local model names. It does not load `.env`
+automatically, install dependencies, download models or change system policy. Existing
+explicit environment values can configure the app data root and local endpoint.
+
+Native acceptance commands (never run live indexing through a restricted agent route):
+
+```powershell
+& .\scripts\verify-native.ps1 -Mode suite
+& .\scripts\verify-native.ps1 -Mode live
+```
+
+Each execution creates a fresh report directory under ignored `outputs/final-delivery/`.
+The runner rejects elevated/AppContainer execution before tests or SDK imports. The live
+sequence stops on its first failure. It uses new synthetic cases/operations/storage and
+checks real retrieval, case isolation and reopen. Reports include exact exit codes and
+durations; unit/fake-provider results are never counted as live model acceptance.
+
+See [local demo and configuration](docs/LOCAL_DEMO.md) and
+[workflow implementation](docs/AI_WORKFLOW.md).
 
 ## Data sources and data policy
 

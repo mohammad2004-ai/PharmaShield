@@ -18,6 +18,15 @@ class CandidateFinding(BaseModel):
     status: Literal["POTENTIAL", "MISSING", "UNRESOLVED"]
     evidence_ids: list[str] = Field(default_factory=list)
 
+    @property
+    def authoritative_statement(self) -> str:
+        """Render status, never model prose, as the authoritative conclusion."""
+        return {
+            "POTENTIAL": "Potential finding. Qualified human review is required.",
+            "MISSING": "Evidence gap. Missing information does not establish safety.",
+            "UNRESOLVED": "Unresolved finding. Further evidence and human review are required.",
+        }[self.status]
+
     @field_validator("statement")
     @classmethod
     def _statement_required(cls, value: str) -> str:
@@ -75,6 +84,7 @@ class InvestigationState(TypedDict, total=False):
     conflicts: list[str]
     replan_queries: list[str]
     errors: list[str]
+    stage_history: list[str]
 
 
 class InvestigationSnapshot(BaseModel):
@@ -106,3 +116,4 @@ class InvestigationSnapshot(BaseModel):
     conflicts: list[str] = Field(default_factory=list)
     replan_queries: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
+    stage_history: list[str] = Field(default_factory=list)

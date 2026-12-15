@@ -61,6 +61,7 @@ def test_chat_json_uses_local_endpoint_and_validates_output() -> None:
     assert result.evidence_ids == ["ev-1"]
     assert observed[0]["model"] == "qwen2.5:3b-instruct"
     assert observed[0]["stream"] is False
+    assert observed[0]["think"] is False
     assert observed[0]["format"] == Summary.model_json_schema()
 
 

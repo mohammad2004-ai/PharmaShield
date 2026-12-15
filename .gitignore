@@ -38,6 +38,8 @@ artifacts/*
 *.log
 .DS_Store
 Thumbs.db
+outputs/
+*.pml
 
 # IDE
 .vscode/

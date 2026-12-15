@@ -15,6 +15,7 @@ from pharmashield.agents.state import (
     InvestigationSnapshot,
     InvestigationState,
 )
+from pharmashield.diagnostics import record_failure
 from pharmashield.domain.models import InvestigationRecord
 from pharmashield.domain.utils import utc_now_iso
 from pharmashield.exceptions import DataValidationError, IntegrityViolationError
@@ -134,19 +135,30 @@ class InvestigationWorkflow:
             )
         )
 
+        result = initial.model_dump(mode="python")
         try:
-            result = await self._graph.ainvoke(
+            async for update in self._graph.astream(
                 initial.model_dump(mode="python"),
                 config={"configurable": {"thread_id": resolved_thread_id}},
-            )
+                stream_mode="updates",
+            ):
+                for stage, values in update.items():
+                    result.update(values)
+                    result["stage_history"] = result.get("stage_history", []) + [stage]
             snapshot = InvestigationSnapshot.model_validate(result)
         except Exception as exc:
-            failed = initial.model_copy(
-                update={
-                    "status": "FAILED",
-                    "errors": [f"{type(exc).__name__}: investigation workflow failed."],
-                }
+            diagnostic_id = record_failure(
+                exc, context={
+                    "case_id": case_id, "investigation_id": resolved_investigation_id,
+                    "source_document_ids": result.get("source_document_ids", []),
+                    "evidence_record_ids": result.get("evidence_record_ids", []),
+                    "last_completed_stage": next(reversed(result.get("stage_history", [])), None),
+                },
             )
+            result.update(status="FAILED", errors=[
+                f"Investigation incomplete. Diagnostic reference: {diagnostic_id}."
+            ])
+            failed = InvestigationSnapshot.model_validate(result)
             self._storage.investigations.update_state(
                 resolved_investigation_id,
                 status="FAILED",
@@ -383,6 +395,8 @@ class InvestigationWorkflow:
                 user_prompt=json.dumps(context, ensure_ascii=False, default=str)[:24000],
                 response_model=AgentAnalysis,
             )
+            # Model latency is a mutation window: revalidate before accepting its citations.
+            self._trusted_state_evidence(state)
             known_ids = {item["evidence_id"] for item in evidence_payload}
             for finding in analysis.findings:
                 if any(evidence_id not in known_ids for evidence_id in finding.evidence_ids):
@@ -403,9 +417,14 @@ class InvestigationWorkflow:
                 ),
             }
         except (OllamaConfigurationError, RuntimeError, ValueError) as exc:
+            diagnostic_id = record_failure(exc, context={
+                "case_id": state["case_id"], "investigation_id": state["investigation_id"],
+                "stage": "analyze_evidence",
+            })
             return {
                 "errors": list(state.get("errors", []))
-                + [f"Local model analysis unavailable: {type(exc).__name__}."]
+                + [f"Local model analysis unavailable: {type(exc).__name__}. "
+                   f"Diagnostic reference: {diagnostic_id}."]
             }
 
     async def _plan_retrieval(self, state: InvestigationState) -> dict[str, Any]:
@@ -456,6 +475,7 @@ class InvestigationWorkflow:
         }
 
     def _finalize(self, state: InvestigationState) -> dict[str, Any]:
+        self._trusted_state_evidence(state)
         analysis = state.get("agent_analysis") or {}
         has_candidate_findings = bool(analysis.get("findings", []))
         needs_review = bool(

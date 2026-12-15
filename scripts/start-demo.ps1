@@ -1,0 +1,9 @@
+param([string]$DataRoot = 'data/runtime/app')
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path $PSScriptRoot -Parent)
+$env:PYTHONPATH = Join-Path (Get-Location) 'src'
+if (!$env:OLLAMA_CHAT_MODEL) { $env:OLLAMA_CHAT_MODEL = 'qwen3:4b-instruct' }
+if (!$env:OLLAMA_EMBEDDING_MODEL) { $env:OLLAMA_EMBEDDING_MODEL = 'bge-m3:latest' }
+$env:OLLAMA_TIMEOUT_SECONDS = '300'
+$env:PHARMASHIELD_APP_DATA = $DataRoot
+& '.\.venv\Scripts\python.exe' -m streamlit run 'src\pharmashield\app\streamlit_app.py' --server.address 127.0.0.1 --server.port 8501 --server.maxUploadSize 25 --browser.gatherUsageStats false

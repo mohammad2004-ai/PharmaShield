@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from pharmashield.agents.ollama_adapter import OllamaSettings
+from pharmashield.diagnostics import record_failure, record_operation
 from pharmashield.exceptions import DataValidationError
 from pharmashield.retrieval.contracts import (
     IndexingResult,
@@ -99,6 +100,7 @@ class SAGEvidenceRetriever:
         self._storage = storage
         self._ollama_settings = ollama_settings
         self._settings = settings or SAGSettings()
+        self.operations: list[dict[str, Any]] = []
 
     @staticmethod
     def _data_source_id(case_id: str) -> str:
@@ -137,11 +139,14 @@ class SAGEvidenceRetriever:
                 api_key="ollama",
                 base_url=openai_base_url,
                 model=self._ollama_settings.chat_model,
+                max_tokens=4096, max_retries=0,
+                timeout=int(self._ollama_settings.timeout_seconds),
             ),
             embedding=EmbeddingConfig(
                 api_key="ollama",
                 base_url=openai_base_url,
                 model=self._ollama_settings.embedding_model,
+                max_retries=0, timeout=int(self._ollama_settings.timeout_seconds),
             ),
             language=self._settings.language,
         )
@@ -165,6 +170,11 @@ class SAGEvidenceRetriever:
 
     async def index_document(self, document: ParsedEvidenceDocument) -> IndexingResult:
         self._persisted_document(document)
+        operation: dict[str, Any] = {
+            "case_id": document.case_id, "evidence_id": document.evidence_id,
+            "document_id": document.document_id, "stage_events": [],
+        }
+        self.operations.append(operation)
         try:
             from zleap.sag import DataEngine
             from zleap.sag.operations import OperationContext, ProcessSourceRequest
@@ -174,13 +184,17 @@ class SAGEvidenceRetriever:
             source_id = self._source_id(document.case_id, document.evidence_id)
             rendered = self._render_source(document)
             digest = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
-            operation_id = str(
-                uuid.uuid5(_NAMESPACE, f"index:{data_source_id}:{source_id}:{digest}")
+            # Fresh attempts never replay a failed durable operation ID.
+            operation_id = str(uuid.uuid4())
+            operation.update(
+                operation_id=operation_id, source_id=source_id, data_source_id=data_source_id,
+                storage_directory=str(self._case_data_dir(document.case_id)),
             )
+            record_operation(operation)
             request = ProcessSourceRequest(
                 context=OperationContext(
                     operation_id=operation_id,
-                    idempotency_key=f"pharmashield:{source_id}:{digest}",
+                    idempotency_key=f"pharmashield:{source_id}:{operation_id}",
                     request_digest=digest,
                     fence_scope=data_source_id,
                     fence_token=1,
@@ -202,16 +216,28 @@ class SAGEvidenceRetriever:
                 self._engine_config(document.case_id),
                 data_source_id=data_source_id,
             ) as engine:
-                result = await engine.process_source(request)
-            if _field(result, "status") == "failed":
+                def observe(event):
+                    operation["stage_events"].append(event.model_dump(mode="json"))
+                    record_operation(operation)
+
+                result = await engine.process_source(request, observer=observe)
+            operation["result"] = result.model_dump(mode="json")
+            record_operation(operation)
+            if _field(result, "status") != "succeeded":
                 raise SAGUnavailableError(
-                    "SAG rejected the source processing operation."
+                    "SAG did not complete source processing; analysis remains incomplete."
                 )
         except (ImportError, ValidationError, OSError, RuntimeError, ValueError) as exc:
+            operation["diagnostic_id"] = record_failure(exc, context=operation)
             if isinstance(exc, SAGUnavailableError):
                 raise
             raise SAGUnavailableError(
                 f"SAG evidence indexing failed: {type(exc).__name__}."
+            ) from exc
+        except Exception as exc:
+            operation["diagnostic_id"] = record_failure(exc, context=operation)
+            raise SAGUnavailableError(
+                "SAG indexing incomplete; inspect private diagnostics."
             ) from exc
 
         return IndexingResult(
@@ -265,6 +291,7 @@ class SAGEvidenceRetriever:
             raise SAGUnavailableError(f"SAG search failed: {type(exc).__name__}.") from exc
         except Exception as exc:
             # Normalize SDK-specific failures; persisted-integrity checks above are outside.
+            record_failure(exc, context={"case_id": query.case_id, "stage": "search"})
             raise SAGUnavailableError(f"SAG search failed: {type(exc).__name__}.") from exc
 
         candidates: list[RetrievedEvidence] = []
@@ -315,8 +342,8 @@ class SAGEvidenceRetriever:
                 )
             from zleap.sag import DataEngine
 
-            async with DataEngine(self._engine_config("__healthcheck__")) as engine:
-                await engine.start()
+            async with DataEngine(self._engine_config("__healthcheck__")):
+                pass
             return RetrievalHealth(
                 backend="sag",
                 status="READY",
