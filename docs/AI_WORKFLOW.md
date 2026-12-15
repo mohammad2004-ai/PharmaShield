@@ -82,12 +82,11 @@ No cloud provider fallback exists. The workflow does not need Ollama to perform 
 
 ## Current limitations
 
-- The workflow writes the final typed snapshot through the existing investigations repository. It does not currently configure a LangGraph checkpointer or resume an interrupted graph.
-- CI installs the exact pinned `zleap-sag==0.15.0` SDK and smoke-tests its public contracts and local engine startup without calling model endpoints. This does not prove live Ollama chat/embedding compatibility, real extraction/retrieval quality, Windows installation, or cold/warm performance; those still require rehearsal on the judging laptop.
-- The graph is wired through `app/service.py` into the local Streamlit UI. The product
-  composition requires SAG directly; the general fallback factory above remains available
-  for explicitly labelled lexical workflows, not as proof of live SAG acceptance.
-- The Ollama adapter exposes a separate embedding operation, but this graph uses SAG's configured local embedding path rather than directly calling `embed`.
+- The workflow writes the final typed snapshot through the existing investigations repository and supports `InvestigationWorkflow.revalidate_snapshot(storage, snapshot)` to re-verify all retrieved evidence and finding bindings against SQLite upon reload. It does not currently configure a LangGraph checkpointer to resume a mid-node crash.
+- Every `ParsedEvidenceDocument` and `RetrievedEvidence` carries both `source_sha256` (source document hash) and `content_sha256` (canonical extracted evidence content digest), verified across indexing, retrieval, state rehydration, and UI rendering.
+- CI installs `requirements.txt` (including `zleap-sag==0.15.0`, `PyMuPDF`, and `openpyxl`) and verifies the offline test suite, Ruff lint, compilation, and SQLite bootstrap without live Ollama endpoints. Live Ollama chat inference and SAG indexing/retrieval require local Ollama with both a chat model and an embedding model installed.
+- `OllamaAdapter` uses `trust_env=False` for loopback endpoints (`127.0.0.1`, `localhost`, `::1`) so system HTTP proxies cannot intercept local model calls.
+- In `PharmaShieldApplication.investigate(..., allow_sqlite_fallback=...)`, strict mode requires SAG (`SAGEvidenceRetriever`), while explicit fallback mode records any `SAGUnavailableError` separately and uses `SQLiteEvidenceRetriever` without hiding the SAG failure. Integrity/provenance errors never trigger fallback.
 
 ## Tests
 

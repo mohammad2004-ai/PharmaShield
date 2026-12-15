@@ -13,14 +13,23 @@ The repository includes a verified storage, provenance, approval, audit, determi
 Recall intelligence now imports saved openFDA Drug Enforcement JSON responses, persists product-level records with source provenance, and extracts literal Lot/Batch candidates from code_info. These candidates remain POTENTIAL and require corroborating same-batch evidence; the adapter does not fetch the API live or issue public alerts. FDA's reported status is retained only as a source snapshot, not a live lifecycle indicator.
 
 The local Streamlit application now connects case creation, synthetic UTF-8 text intake,
-source/evidence persistence, the existing LangGraph investigation, real local SAG/Ollama
-processing, source-validated retrieval, and persisted investigation history. The product
-path requires SAG and reports incomplete analysis on vector/model failure; it does not
-silently substitute lexical retrieval. Live acceptance is recorded separately from unit tests
-in the final delivery report; this prototype must not be described as production-ready.
-General PDF/XLSX UI ingestion, live openFDA fetching and containment execution in the UI
-remain outside this release candidate. Existing deterministic CSV adapters and approval
-services remain available through their tested Python interfaces.
+structured synthetic recall notice intake, SHA-256-verified JSON/CSV/PDF/XLSX ingestion,
+source/evidence persistence, the LangGraph investigation workflow, local Ollama analysis,
+SAG/LanceDB retrieval (with explicit, non-silent SQLite fallback when enabled),
+deterministic recall matching, supply-chain tracing, inventory reconciliation and impact
+calculation, schema-v2 containment plan verification, operator-authenticated human review,
+synthetic local containment task creation, hash-chained SQLite/JSONL audit trails, and
+downloadable final investigation reports. Live acceptance is recorded separately from unit
+tests in the final delivery report; this prototype must not be described as production-ready.
+
+The explicitly synthetic recall demo connects saved-format recall reference records, exact
+batch matching, inventory-bound plan verification, local human review, and persistent demo
+hold tasks in Streamlit. Launchers support both fresh stores and resuming an existing
+verified store (`--store-dir` / `-StoreDir`) with a newly rotated local demo credential
+(`PHARMASHIELD_DEMO_APPROVAL_SECRET`); matching remains `POTENTIAL` and no real containment
+is performed. See [Synthetic recall demonstration](docs/RECALL_DEMO.md) for the full
+launch/review flow. Actual human approval acceptance is separate from automated UI test
+simulation.
 
 ## Core workflow
 
@@ -128,9 +137,7 @@ From an ordinary, non-administrator PowerShell opened by the operator:
 & .\scripts\start-demo.ps1
 ```
 
-Open http://127.0.0.1:8501. Create a synthetic case, persist synthetic text, then run the real
-investigation. Findings remain subject to human review. The interface is local-only and
-does not expose approvals, containment execution, or external notification actions.
+Open http://127.0.0.1:8501. Create a synthetic case, submit synthetic text or structured recall/trace/inventory/PDF/XLSX files, run the investigation, review deterministic matching and impact, and (when launched with an operator credential via `scripts/start-recall-demo.ps1`) review, approve/reject, and execute synthetic local hold tasks. Findings remain subject to human review. The interface is local-only and never executes real pharmacy stock changes or external notification actions.
 
 The script sets `PYTHONPATH=src` and the approved local model names. It does not load `.env`
 automatically, install dependencies, download models or change system policy. Existing
