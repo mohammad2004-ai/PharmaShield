@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import streamlit as st
 
 from pharmashield.app.recall_demo import DEMO_VERSION
 from pharmashield.diagnostics import record_failure
-from pharmashield.services import RecallSupplyChainMatchingService
+from pharmashield.domain import ApprovalDecision
+from pharmashield.services import (
+    RecallReferenceMatchingService,
+    RecallSupplyChainMatchingService,
+)
 
 
 def render_recall_demo(demo, case, root):
@@ -24,6 +29,11 @@ def render_recall_demo(demo, case, root):
         st.info("Create a synthetic recall bundle in the sidebar to use this workflow.")
         return
     matching = RecallSupplyChainMatchingService(demo.storage).assess_case(case_id=case.case_id)
+    ref_service = RecallReferenceMatchingService(demo.storage)
+    ref_matching = ref_service.assess_case(case_id=case.case_id)
+    lifecycle = ref_service.determine_lifecycle_state(case_id=case.case_id)
+    st.caption(f"Lifecycle classification: `{lifecycle}` · Synthetic data only")
+
     for match in matching.candidate_matches:
         st.warning(f"{match.evidence_status} · {match.lot_value} · {match.match_disposition}")
         st.text(match.product_description)
@@ -34,8 +44,15 @@ def render_recall_demo(demo, case, root):
             st.write(
                 f"Recorded stock: {balance.quantity_text} {balance.unit} at {balance.facility_id}"
             )
-        with st.expander("Recall source and stock references"):
+        with st.expander(f"Recall source and stock references · {match.lot_value}"):
             st.json(match.model_dump(mode="json"))
+
+    with st.expander("Explainable multi-rule recall reference evaluation"):
+        st.caption(
+            "Deterministic rules evaluate exact lot, catalog/NDC product identity, partial "
+            "variants, multi-notice ambiguity, conflicts, missing IDs, and expired notices."
+        )
+        st.json(ref_matching.model_dump(mode="json"))
     if st.button("Prepare verified synthetic hold plan"):
         try:
             demo.prepare_plan(case.case_id)
@@ -77,6 +94,11 @@ def render_recall_demo(demo, case, root):
                 "Start the demo with scripts/start-recall-demo.ps1."
             )
             return
+        launcher_sid = os.environ.get("PHARMASHIELD_LAUNCHER_SESSION_ID")
+        if launcher_sid:
+            st.caption(f"Active launcher session ID: `{launcher_sid}` · Store: `{root}`")
+        else:
+            st.caption(f"Active demo store: `{root}`")
         with st.form("demo-login"):
             secret = st.text_input(
                 "Local demo credential from the launcher terminal", type="password"
@@ -94,11 +116,17 @@ def render_recall_demo(demo, case, root):
                             "case_id": case.case_id,
                             "credential_configured": demo.sessions.is_configured,
                             "provided_length": len(cleaned),
+                            "launcher_session_id": launcher_sid,
                         },
                     )
+                    hint = ""
+                    if cleaned.upper().startswith("LOCAL DEMO CREDENTIAL"):
+                        hint = " Paste only the standalone token line (omit the label)."
+                    elif any(ch.isspace() for ch in cleaned):
+                        hint = " Remove line-wrap spaces/newlines inside the token."
                     st.error(
-                        "Demo credential rejected. Use the current local launcher credential. "
-                        f"Diagnostic: {ref}"
+                        "Demo credential rejected. Use the current local launcher credential."
+                        f"{hint} Diagnostic: {ref}"
                     )
         return
     context = st.session_state[session_key]
@@ -106,13 +134,23 @@ def render_recall_demo(demo, case, root):
         demo.sessions.logout(context)
         del st.session_state[session_key]
         st.rerun()
+    approval = demo.storage.approvals.get_active_for_plan(plan.plan_id)
+    finalized_decision = approval is not None and approval.decision in {
+        ApprovalDecision.APPROVE,
+        ApprovalDecision.REJECT,
+    }
     with st.form(f"review-{plan.plan_id}"):
-        decision = st.selectbox("Human decision", ["REQUEST_MORE_EVIDENCE", "REJECT", "APPROVE"])
-        reason = st.text_area("Human review reason")
-        reviewed = st.checkbox(
-            "I reviewed this exact synthetic plan, source references and quantity."
+        decision = st.selectbox(
+            "Human decision",
+            ["REQUEST_MORE_EVIDENCE", "REJECT", "APPROVE"],
+            disabled=finalized_decision,
         )
-        if st.form_submit_button("Record human decision"):
+        reason = st.text_area("Human review reason", disabled=finalized_decision)
+        reviewed = st.checkbox(
+            "I reviewed this exact synthetic plan, source references and quantity.",
+            disabled=finalized_decision,
+        )
+        if st.form_submit_button("Record human decision", disabled=finalized_decision):
             if not reviewed or not reason.strip():
                 st.error("Review the plan and provide a reason before recording a decision.")
             else:
@@ -131,9 +169,14 @@ def render_recall_demo(demo, case, root):
                     st.error(f"Decision not verified. Inspect recorded history. Diagnostic: {ref}")
     approval = demo.storage.approvals.get_active_for_plan(plan.plan_id)
     st.write("Current recorded decision:", approval.decision.value if approval else "NONE")
+    if approval is not None:
+        st.caption(
+            f"Recorded by `{approval.approver_id}` at `{approval.decided_at}` — "
+            f"Reason: {approval.reason or 'N/A'}"
+        )
     if st.button(
         "Create approved local demo hold",
-        disabled=not (approval and approval.decision == "APPROVE"),
+        disabled=not (approval and approval.decision == ApprovalDecision.APPROVE),
     ):
         try:
             tasks = demo.execute(case.case_id, plan.plan_id, context=context)

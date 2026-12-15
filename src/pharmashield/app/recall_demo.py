@@ -14,6 +14,7 @@ from pharmashield.app.containment_planner import (
     persist_and_verify_plan,
 )
 from pharmashield.domain import (
+    PRODUCT_CATALOG_SOURCE_TYPE,
     ApprovalDecision,
     ApprovalRequest,
     CaseRecord,
@@ -22,9 +23,14 @@ from pharmashield.domain import (
     InvestigationRecord,
     SourceDocumentRecord,
     TaskStatus,
+    parse_product_catalog_json,
     utc_now_iso,
 )
-from pharmashield.exceptions import ApprovalAuthorizationError, DataValidationError
+from pharmashield.exceptions import (
+    ApprovalAuthorizationError,
+    DataValidationError,
+    IntegrityViolationError,
+)
 from pharmashield.ingestion.inventory_csv import parse_inventory_balance_csv
 from pharmashield.ingestion.openfda_drug_enforcement import parse_openfda_drug_enforcement_response
 from pharmashield.ingestion.trace_csv import parse_relationship_csv
@@ -33,8 +39,10 @@ from pharmashield.services import (
     ApprovalGateway,
     ApprovalSubmissionContext,
     AuthorizationCheckResult,
+    RecallReferenceMatchingService,
     RecallSupplyChainMatchingService,
 )
+from pharmashield.services.recall_reference_service import DEFAULT_SCENARIO_DIR
 
 DEMO_VERSION = "synthetic-recall-demo/1"
 ACTOR = "local-synthetic-demo-approver"
@@ -47,21 +55,44 @@ class LocalDemoSessions:
     Session credentials are random, process-local, time-bounded and revocable; never persisted.
     """
 
-    def __init__(self, secret: str | None, *, session_ttl_seconds: float = 3600.0):
+    def __init__(
+        self,
+        secret: str | None,
+        *,
+        session_ttl_seconds: float = 3600.0,
+        credential_ttl_seconds: float | None = None,
+    ):
         cleaned = secret.strip() if isinstance(secret, str) else ""
         self._secret: str | None = cleaned if len(cleaned) >= 32 else None
         if session_ttl_seconds <= 0:
             raise DataValidationError("session_ttl_seconds must be positive.")
+        if credential_ttl_seconds is not None and credential_ttl_seconds <= 0:
+            raise DataValidationError("credential_ttl_seconds must be positive when set.")
         self._session_ttl_seconds = float(session_ttl_seconds)
+        self._credential_expires_at: float | None = (
+            time.monotonic() + float(credential_ttl_seconds)
+            if credential_ttl_seconds is not None
+            else None
+        )
         self._sessions: dict[str, tuple[str, float]] = {}
 
     @property
     def is_configured(self) -> bool:
-        """Return True only when a valid >=32-char launcher credential is active."""
-        return self._secret is not None
+        """Return True only when a valid >=32-char unexpired launcher credential is active."""
+        if self._secret is None:
+            return False
+        if (
+            self._credential_expires_at is not None
+            and time.monotonic() >= self._credential_expires_at
+        ):
+            return False
+        return True
 
     def is_active(self, context: ApprovalSubmissionContext | None) -> bool:
         """Check that a session context matches an unexpired in-memory session."""
+        if not self.is_configured:
+            self._sessions.clear()
+            return False
         if not isinstance(context, ApprovalSubmissionContext):
             return False
         if (
@@ -85,7 +116,29 @@ class LocalDemoSessions:
             raise ApprovalAuthorizationError(
                 "Local demo approval credential is not configured in this server process."
             )
-        if not isinstance(secret, str) or not hmac.compare_digest(secret, self._secret):
+        if (
+            self._credential_expires_at is not None
+            and time.monotonic() >= self._credential_expires_at
+        ):
+            self._sessions.clear()
+            raise ApprovalAuthorizationError(
+                "Local demo approval credential has expired. Restart or rotate the launcher."
+            )
+        if not isinstance(secret, str):
+            raise ApprovalAuthorizationError("Local demo approval credential rejected.")
+        cleaned = secret.strip()
+        if not cleaned:
+            raise ApprovalAuthorizationError("Local demo approval credential is required.")
+        if cleaned.upper().startswith("LOCAL DEMO CREDENTIAL"):
+            raise ApprovalAuthorizationError(
+                "Paste only the credential token itself (omit the terminal label prefix)."
+            )
+        if any(ch.isspace() for ch in cleaned):
+            raise ApprovalAuthorizationError(
+                "Credential contains internal whitespace or line-wrap breaks; "
+                "copy the single standalone token line from the active launcher terminal."
+            )
+        if not hmac.compare_digest(cleaned, self._secret):
             raise ApprovalAuthorizationError("Local demo approval credential rejected.")
         session, token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         self._sessions[session] = (token, time.monotonic() + self._session_ttl_seconds)
@@ -127,8 +180,10 @@ class SyntheticRecallDemo:
         self.sessions = LocalDemoSessions(approval_secret)
 
     def seed(self, variant: str = "A"):
+        if variant == "REF":
+            return self._seed_reference_bundle()
         if variant not in {"A", "B"}:
-            raise DataValidationError("Choose synthetic scenario A or B.")
+            raise DataValidationError("Choose synthetic scenario A, B, or REF.")
         now, case_id = utc_now_iso(), str(uuid.uuid4())
         supplier, qty = ("Cedar", "12") if variant == "A" else ("Maple", "7")
         batch = f"SYNTH-{variant}-00{1 if variant == 'A' else 2}"
@@ -208,6 +263,85 @@ class SyntheticRecallDemo:
                         self.storage.evidence_records.create(record, conn=conn)
         return case
 
+    def _seed_reference_bundle(self):
+        folder = DEFAULT_SCENARIO_DIR.resolve()
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        files = manifest["files"]
+        now, case_id = utc_now_iso(), str(uuid.uuid4())
+        bundle = [
+            (
+                files["product_catalog"],
+                (folder / files["product_catalog"]).read_bytes(),
+                PRODUCT_CATALOG_SOURCE_TYPE,
+                "application/json",
+            ),
+            (
+                files["recall_notices"],
+                (folder / files["recall_notices"]).read_bytes(),
+                "openfda_drug_enforcement_json",
+                "application/json",
+            ),
+            (
+                files["trace_relationships"],
+                (folder / files["trace_relationships"]).read_bytes(),
+                "synthetic_csv",
+                "text/csv",
+            ),
+            (
+                files["pharmacy_inventory"],
+                (folder / files["pharmacy_inventory"]).read_bytes(),
+                "synthetic_csv",
+                "text/csv",
+            ),
+        ]
+        with self.storage.db.transaction() as conn:
+            case = self.storage.cases.create(
+                CaseRecord(
+                    case_id=case_id,
+                    title="SYNTHETIC recall REF - Multi-Scenario Reference",
+                    created_at=now,
+                    updated_at=now,
+                ),
+                conn=conn,
+            )
+            recall_doc_id: str | None = None
+            for name, raw, source_type, media_type in bundle:
+                document = self.storage.source_documents.create(
+                    SourceDocumentRecord(
+                        document_id=str(uuid.uuid4()),
+                        case_id=case_id,
+                        source_type=source_type,
+                        source_uri=f"synthetic://{case_id}/{name}",
+                        filename=name,
+                        sha256=hashlib.sha256(raw).hexdigest(),
+                        media_type=media_type,
+                        imported_at=now,
+                        metadata_json={
+                            "demo_version": DEMO_VERSION,
+                            "original_utf8": raw.decode("utf-8"),
+                        },
+                    ),
+                    conn=conn,
+                )
+                if source_type == "openfda_drug_enforcement_json":
+                    recall_doc_id = document.document_id
+                    records = parse_openfda_drug_enforcement_response(
+                        raw, document=document, case_id=case_id
+                    ).evidence_records
+                elif source_type == PRODUCT_CATALOG_SOURCE_TYPE:
+                    records = parse_product_catalog_json(
+                        raw, document=document, case_id=case_id
+                    )
+                elif "trace" in name:
+                    records = parse_relationship_csv(raw, document=document, case_id=case_id)
+                else:
+                    records = parse_inventory_balance_csv(raw, document=document, case_id=case_id)
+                for record in records:
+                    self.storage.evidence_records.create(record, conn=conn)
+            if recall_doc_id is not None:
+                self.storage.cases.update_recall_source(case_id, recall_doc_id, conn=conn)
+        return self.storage.cases.get_by_id(case.case_id)
+
     def _check_case(self, case_id):
         documents = self.storage.source_documents.list_by_case(case_id)
         if not documents:
@@ -222,13 +356,17 @@ class SyntheticRecallDemo:
             ):
                 raise DataValidationError("Only intact synthetic demo sources are permitted.")
             raw = original.encode()
-            if doc.filename == "synthetic-recall.json":
+            if doc.source_type == "openfda_drug_enforcement_json":
                 expected = parse_openfda_drug_enforcement_response(
                     raw,
                     document=doc,
                     case_id=case_id,
                 ).evidence_records
-            elif doc.filename in {"synthetic-trace.csv", "synthetic-inventory.csv"}:
+            elif doc.source_type == PRODUCT_CATALOG_SOURCE_TYPE:
+                expected = parse_product_catalog_json(raw, document=doc, case_id=case_id)
+            elif doc.source_type == "synthetic_csv" and (
+                "trace" in doc.filename or "inventory" in doc.filename
+            ):
                 parser = (
                     parse_relationship_csv
                     if "trace" in doc.filename
@@ -303,17 +441,36 @@ class SyntheticRecallDemo:
         if not reason or not reason.strip():
             raise DataValidationError("A human review reason is required.")
         selected = ApprovalDecision(decision)
+        request = ApprovalRequest(
+            approval_id=str(uuid.uuid4()),
+            plan_id=plan.plan_id,
+            plan_sha256=plan.plan_sha256,
+            evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
+            approver_id=ACTOR,
+            decision=selected,
+            reason=reason.strip(),
+        )
+        # Verify caller authentication/origin before revealing or checking plan decision state.
+        if (
+            not isinstance(context, ApprovalSubmissionContext)
+            or context.actor_source != ActorSource.HUMAN_SESSION
+            or not self.sessions.verify_approver(request=request, context=context).authorized
+        ):
+            raise ApprovalAuthorizationError(
+                "Unauthorized or non-human actor denied at human review boundary."
+            )
         with self.storage.db.transaction() as conn:
+            existing = self.storage.approvals.get_active_for_plan(plan.plan_id, conn=conn)
+            if existing is not None and existing.decision in {
+                ApprovalDecision.APPROVE,
+                ApprovalDecision.REJECT,
+            }:
+                raise IntegrityViolationError(
+                    f"Plan {plan.plan_id!r} already has a recorded {existing.decision.value} "
+                    "decision and cannot be silently overwritten."
+                )
             approval = ApprovalGateway(self.storage, authorizer=self.sessions).submit_decision(
-                ApprovalRequest(
-                    approval_id=str(uuid.uuid4()),
-                    plan_id=plan.plan_id,
-                    plan_sha256=plan.plan_sha256,
-                    evidence_snapshot_sha256=plan.evidence_snapshot_sha256,
-                    approver_id=ACTOR,
-                    decision=selected,
-                    reason=reason,
-                ),
+                request,
                 context=context, conn=conn,
             )
             status = {
@@ -382,10 +539,14 @@ class SyntheticRecallDemo:
             matching = RecallSupplyChainMatchingService(self.storage).assess_case(
                 case_id=case.case_id
             )
+            ref_matching = RecallReferenceMatchingService(self.storage).assess_case(
+                case_id=case.case_id
+            )
             cases.append(
                 {
                     "case": case.model_dump(mode="json"),
                     "matching": matching.model_dump(mode="json"),
+                    "reference_matching": ref_matching.model_dump(mode="json"),
                     "plan": plan.model_dump(mode="json"),
                     "decisions": [
                         row.model_dump(mode="json")

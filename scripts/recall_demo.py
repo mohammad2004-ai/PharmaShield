@@ -81,15 +81,37 @@ def main(argv: list[str] | None = None) -> int:
     for label, case_id, plan_id, status in summary:
         print(f"SYNTHETIC CASE {label}: {case_id}; PLAN {plan_id}; {status}")
 
+    import json
+
+    from pharmashield.domain import utc_now_iso
+
+    session_tag = secrets.token_hex(4)
+    mode_label = "RESUMED VERIFIED STORE" if args.store_dir is not None else "NEW STORE"
+    (run / "store" / "launcher-session.json").write_text(
+        json.dumps(
+            {
+                "launcher_session_id": session_tag,
+                "launcher_pid": os.getpid(),
+                "started_at": utc_now_iso(),
+                "mode": mode_label,
+                "store_dir": str(run / "store"),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
     env = os.environ.copy()
     env["PHARMASHIELD_APP_DATA"] = str(run / "store")
     env["PHARMASHIELD_DIAGNOSTICS_PATH"] = str(run / "private-diagnostics")
     env["PHARMASHIELD_SYNTHETIC_DEMO"] = "1"
     env["PHARMASHIELD_DEMO_APPROVAL_SECRET"] = secret
-    mode_label = "RESUMED VERIFIED STORE" if args.store_dir is not None else "NEW STORE"
+    env["PHARMASHIELD_LAUNCHER_SESSION_ID"] = session_tag
     print(f"{mode_label}: {run}")
+    print(f"LAUNCHER SESSION ID: {session_tag}")
     print("No SAG/model calls were made. Human review is still required for unapproved plans.")
-    print(f"LOCAL DEMO CREDENTIAL (do not share): {secret}")
+    print("LOCAL DEMO CREDENTIAL (do not share - copy the standalone token line below):")
+    print(secret)
     print("Open http://127.0.0.1:8501 -> Synthetic recall & containment")
     return subprocess.call(
         [
