@@ -3,7 +3,7 @@
 import pytest
 
 from pharmashield.agents.replanning import ReplanningPolicy, ReplanSuggestion
-from pharmashield.agents.state import CandidateFinding
+from pharmashield.agents.state import AgentAnalysis, CandidateFinding
 
 
 def test_replanning_never_exceeds_two_rounds() -> None:
@@ -48,3 +48,11 @@ def test_model_findings_require_evidence_and_cannot_be_confirmed() -> None:
             status="CONFIRMED",
             evidence_ids=["ev-1"],
         )
+
+
+def test_agent_analysis_json_schema_enforces_required_non_empty_evidence_ids() -> None:
+    schema = AgentAnalysis.model_json_schema()
+    finding_schema = schema["$defs"]["CandidateFinding"]
+    assert "evidence_ids" in finding_schema["required"]
+    assert finding_schema["properties"]["evidence_ids"]["minItems"] == 1
+

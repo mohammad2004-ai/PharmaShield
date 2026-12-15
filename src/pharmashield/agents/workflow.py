@@ -37,7 +37,9 @@ _ANALYSIS_SYSTEM_PROMPT = (
     "Use only the supplied same-case evidence and deterministic assessment summaries. "
     "Never claim a batch/product identity, supply-chain relationship, quantity, or recall "
     "match is CONFIRMED. Your finding statuses may only be POTENTIAL, MISSING, or UNRESOLVED. "
-    "Every finding must cite evidence IDs supplied in the input. If evidence is insufficient, "
+    "Every item in findings MUST cite at least one non-empty evidence_id from "
+    "evidence_candidates; report missing records or absent recall notices in evidence_gaps, "
+    "never as a finding with empty evidence_ids. If evidence is insufficient, "
     "say so. Do not propose approvals, execution, stock changes, notifications, or patient actions."
 )
 _REPLAN_SYSTEM_PROMPT = (

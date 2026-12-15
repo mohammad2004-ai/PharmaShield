@@ -16,7 +16,14 @@ class CandidateFinding(BaseModel):
 
     statement: str
     status: Literal["POTENTIAL", "MISSING", "UNRESOLVED"]
-    evidence_ids: list[str] = Field(default_factory=list)
+    evidence_ids: list[str] = Field(
+        ...,
+        description=(
+            "Non-empty list of evidence_id strings from evidence_candidates supporting "
+            "this finding. Put observations without an evidence_id in evidence_gaps."
+        ),
+        json_schema_extra={"minItems": 1},
+    )
 
     @property
     def authoritative_statement(self) -> str:

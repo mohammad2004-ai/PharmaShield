@@ -7,6 +7,7 @@ import hashlib
 import os
 import time
 import uuid
+from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +89,37 @@ def _windows_safe_data_dir(data_dir: Path) -> str:
     return str(data_dir)
 
 
+def _ensure_loopback_no_proxy(environ: MutableMapping[str, str] | None = None) -> str:
+    """Ensure local loopback hosts bypass outbound HTTP proxies for zleap-sag's OpenAI client.
+
+    OllamaSettings enforces loopback-only endpoints (127.0.0.1, localhost, ::1), while
+    zleap-sag instantiates an internal httpx/OpenAI client with trust_env=True. Merging
+    loopback hosts into NO_PROXY prevents corporate/system HTTP proxies from rejecting
+    local 127.0.0.1:11434 requests without altering proxy behavior for external hosts.
+    """
+    target = environ if environ is not None else os.environ
+    existing_raw = ",".join(
+        part for part in (target.get("NO_PROXY", ""), target.get("no_proxy", "")) if part
+    )
+    entries: list[str] = []
+    seen_lower: set[str] = set()
+    for item in existing_raw.split(","):
+        cleaned = item.strip()
+        if cleaned and cleaned.lower() not in seen_lower:
+            entries.append(cleaned)
+            seen_lower.add(cleaned.lower())
+    if "*" not in seen_lower:
+        for host in ("127.0.0.1", "localhost", "::1"):
+            if host.lower() not in seen_lower:
+                entries.append(host)
+                seen_lower.add(host.lower())
+    merged = ",".join(entries)
+    target["NO_PROXY"] = merged
+    if environ is not None or os.name != "nt":
+        target["no_proxy"] = merged
+    return merged
+
+
 def _field(value: object, name: str) -> Any:
     """Read a field from a mapping, Pydantic object, or ordinary object."""
     if isinstance(value, dict):
@@ -152,6 +184,7 @@ class SAGEvidenceRetriever:
                 "zleap-sag is not installed; SQLite fallback remains available."
             ) from exc
 
+        _ensure_loopback_no_proxy()
         base_url = self._ollama_settings.base_url.rstrip("/")
         openai_base_url = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
         return EngineConfig(

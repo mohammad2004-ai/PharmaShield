@@ -192,11 +192,326 @@ async def live():
     return 0 if report["status"] == "PASS" else 1
 
 
+async def live_recall():
+    """Live end-to-end acceptance combining real SAG/LanceDB/Ollama with recall & containment."""
+    import secrets
+
+    import lancedb
+
+    from pharmashield.agents.ollama_adapter import OllamaSettings
+    from pharmashield.app.recall_demo import LocalDemoSessions
+    from pharmashield.app.service import PharmaShieldApplication
+    from pharmashield.domain.enums import ApprovalDecision
+    from pharmashield.retrieval.contracts import RetrievalQuery
+    from pharmashield.retrieval.provenance import revalidate_retrieved_evidence
+    from pharmashield.services import (
+        ActorSource,
+        ApprovalSubmissionContext,
+        RecallReferenceMatchingService,
+    )
+
+    run = OUT / ("live-recall-" + str(uuid.uuid4()))
+    run.mkdir(parents=True)
+    os.environ["PHARMASHIELD_DIAGNOSTICS_PATH"] = str(run / "private-diagnostics")
+    report = {
+        "versions": versions(),
+        "run_directory": str(run),
+        "synthetic_exercise_only": True,
+        "approval_mode": "automated_live_acceptance_harness_not_human_operator_signoff",
+        "status": "RUNNING",
+    }
+    app = PharmaShieldApplication(run / "store", OllamaSettings.from_env())
+    start = time.perf_counter()
+    try:
+        health = await app.ollama.healthcheck()
+        report["ollama"] = health.model_dump(mode="json")
+        if not all((
+            health.available,
+            health.configured_chat_model,
+            health.configured_embedding_model,
+        )):
+            raise RuntimeError("Ollama/models unavailable; live recall sequence stopped.")
+
+        # Case 1: Compact multi-record synthetic recall case processed through live SAG + Ollama
+        case1 = app.create_case(f"SYNTHETIC Live Recall Case 1 {uuid.uuid4()}")
+        catalog_payload = {
+            "catalog_version": "pharmashield-synthetic-reference-catalog/1.0",
+            "synthetic_data_only": True,
+            "disclaimer": "100% synthetic live acceptance catalog.",
+            "reference_date": "2026-12-15",
+            "products": [
+                {
+                    "product_id": "PROD-SYNTH-AMOX-500",
+                    "synthetic_ndc": "99999-0101-01",
+                    "product_name": "SynthAmox 500mg Capsules",
+                    "dosage_form": "Capsule",
+                    "strength": "500mg",
+                    "manufacturer_id": "MFR-CEDAR",
+                    "manufacturer_name": "Cedar Synthetic Labs",
+                    "authorized_supplier_ids": ["SUP-CEDAR"],
+                    "active_batches": [
+                        {
+                            "batch_id": "LOT-AMOX-2026A",
+                            "manufactured_date": "2026-06-01",
+                            "expiration_date": "2028-06-01",
+                        },
+                        {
+                            "batch_id": "LOT-AMOX-2026B",
+                            "manufactured_date": "2026-06-15",
+                            "expiration_date": "2028-06-15",
+                        },
+                    ],
+                }
+            ],
+        }
+        recall_payload = {
+            "meta": {"disclaimer": "SYNTHETIC ONLY", "results": {"total": 2}},
+            "results": [
+                {
+                    "event_id": "SYNTH-EVT-2026-001",
+                    "recall_number": "SYNTH-REC-2026-001",
+                    "classification": "Class I",
+                    "status": "Ongoing",
+                    "product_type": "Drugs",
+                    "recalling_firm": "Cedar Synthetic Labs",
+                    "product_description": (
+                        "SYNTHETIC SynthAmox 500mg Capsules (NDC 99999-0101-01)"
+                    ),
+                    "code_info": "Lot #: LOT-AMOX-2026A; Batch #: LOT-AMOX-2026B",
+                    "reason_for_recall": "SYNTHETIC packaging seal integrity test scenario.",
+                    "product_quantity": "500 boxes",
+                    "distribution_pattern": "Synthetic North Regional Network",
+                    "recall_initiation_date": "2026-12-01",
+                    "report_date": "2026-12-05",
+                },
+                {
+                    "event_id": "SYNTH-EVT-2023-099",
+                    "recall_number": "SYNTH-REC-2023-099",
+                    "classification": "Class III",
+                    "status": "Terminated",
+                    "product_type": "Drugs",
+                    "recalling_firm": "Cedar Synthetic Labs",
+                    "product_description": "SYNTHETIC Historical Closed Lot",
+                    "code_info": "Lot #: LOT-HIST-2023",
+                    "reason_for_recall": "SYNTHETIC closed historical notice.",
+                    "product_quantity": "50 boxes",
+                    "distribution_pattern": "Synthetic Archive",
+                    "recall_initiation_date": "2023-01-10",
+                    "report_date": "2023-06-01",
+                },
+            ],
+        }
+        trace_csv = (
+            b"relationship_id,relationship_type,batch_id,from_node_type,from_node_id,"
+            b"to_node_type,to_node_id,status,quantity_text,unit\n"
+            b"rel-amox-1,RECEIPT,LOT-AMOX-2026A,SUPPLIER,SUP-CEDAR,"
+            b"FACILITY,PHARM-CENTRAL-01,CONFIRMED,120,boxes\n"
+            b"rel-hist-1,RECEIPT,LOT-HIST-2023,SUPPLIER,SUP-CEDAR,"
+            b"FACILITY,PHARM-CENTRAL-01,CONFIRMED,15,boxes\n"
+        )
+        inv_csv = (
+            b"balance_id,batch_id,facility_id,observed_at,status,quantity_text,unit\n"
+            b"bal-amox-1,LOT-AMOX-2026A,PHARM-CENTRAL-01,2026-12-10T18:00:00Z,CONFIRMED,48,boxes\n"
+            b"bal-hist-1,LOT-HIST-2023,PHARM-CENTRAL-01,2026-12-10T18:00:00Z,CONFIRMED,15,boxes\n"
+        )
+
+        app.ingest_product_catalog_json(
+            case1.case_id,
+            json.dumps(catalog_payload).encode("utf-8"),
+            filename="synthetic-catalog.json",
+            source_uri="synthetic://live-recall/catalog.json",
+        )
+        app.ingest_recall_json(
+            case1.case_id,
+            json.dumps(recall_payload).encode("utf-8"),
+            filename="synthetic-recall.json",
+            source_uri="synthetic://live-recall/recall.json",
+        )
+        app.ingest_trace_csv(
+            case1.case_id,
+            trace_csv,
+            filename="synthetic-trace.csv",
+            source_uri="synthetic://live-recall/trace.csv",
+        )
+        app.ingest_inventory_csv(
+            case1.case_id,
+            inv_csv,
+            filename="synthetic-inventory.csv",
+            source_uri="synthetic://live-recall/inventory.csv",
+        )
+
+        print("LIVE RECALL CASE 1 INVESTIGATE START", case1.case_id, flush=True)
+        snapshot1 = await app.investigate(
+            case1.case_id,
+            "Investigate recall SYNTH-REC-2026-001 and batch LOT-AMOX-2026A inventory impact",
+            allow_sqlite_fallback=False,
+            max_replanning_rounds=0,
+        )
+        if snapshot1.status == "FAILED" or snapshot1.errors or not snapshot1.retrieved_evidence:
+            raise RuntimeError(f"Case 1 live SAG investigation failed: {snapshot1.errors}")
+
+        last_op = app.retriever.operations[-1]
+        vector_table = lancedb.connect(
+            str(Path(last_op["storage_directory"]) / "lancedb")
+        ).open_table("source_chunks")
+        case1_vector_rows = vector_table.count_rows()
+        if case1_vector_rows < 1:
+            raise RuntimeError("No LanceDB rows persisted for Case 1.")
+
+        ref_service = RecallReferenceMatchingService(app.storage)
+        ref1 = ref_service.assess_case(case_id=case1.case_id)
+        by_lot1 = {
+            f.lot_or_batch_id: f
+            for f in ref1.findings
+            if f.lot_or_batch_id is not None
+        }
+        if (
+            by_lot1["LOT-AMOX-2026A"].classification != "CONFIRMED_DATA_MATCH"
+            or by_lot1["LOT-AMOX-2026A"].confirmed_quantity_by_unit.get("boxes") != "48"
+            or by_lot1["LOT-AMOX-2026B"].classification != "NO_MATCH"
+            or by_lot1["LOT-HIST-2023"].classification != "EXCLUDED_EXPIRED_REFERENCE"
+        ):
+            raise RuntimeError(f"Unexpected Case 1 reference matching classification: {by_lot1}")
+
+        plan1 = app.prepare_containment_plan(case1.case_id, snapshot1.investigation_id)
+        plan1_payload = json.loads(plan1.plan_json)
+        if len(plan1_payload["actions"]) != 1 or (
+            plan1_payload["actions"][0]["target_batch_id"] != "LOT-AMOX-2026A"
+            or plan1_payload["actions"][0]["quantity_text"] != "48"
+        ):
+            raise RuntimeError("Containment plan failed to isolate active 48-box on-hand target.")
+
+        ephemeral_secret = secrets.token_urlsafe(32)
+        sessions = LocalDemoSessions(ephemeral_secret)
+        session = sessions.login(ephemeral_secret)
+        del ephemeral_secret
+        ctx = ApprovalSubmissionContext(
+            actor_id=session.actor_id,
+            actor_source=ActorSource.HUMAN_SESSION,
+            session_token=session.token,
+        )
+        approval1 = app.submit_human_decision(
+            case1.case_id,
+            plan1.plan_id,
+            authorizer=sessions,
+            context=ctx,
+            decision=ApprovalDecision.APPROVE,
+            reason="Automated live acceptance verification of synthetic 48-box hold proposal.",
+        )
+        tasks1 = app.execute_approved_containment(
+            case1.case_id,
+            plan1.plan_id,
+            verifier=sessions.verifier(session.token),
+            actor_id=session.actor_id,
+        )
+        tasks1_dup = app.execute_approved_containment(
+            case1.case_id,
+            plan1.plan_id,
+            verifier=sessions.verifier(session.token),
+            actor_id=session.actor_id,
+        )
+        if len(tasks1) != 1 or [t.task_id for t in tasks1] != [t.task_id for t in tasks1_dup]:
+            raise RuntimeError("Containment task creation or idempotency check failed.")
+        app.acknowledge_synthetic_containment(
+            case1.case_id,
+            plan1.plan_id,
+            verifier=sessions.verifier(session.token),
+            actor_id=session.actor_id,
+        )
+        print("LIVE RECALL CASE 1 PASS", flush=True)
+
+        # Case 2: Independent full multi-scenario synthetic reference dataset + isolation check
+        case2 = app.load_synthetic_reference_scenario(
+            case_title=f"SYNTHETIC Multi-Scenario Reference Case 2 {uuid.uuid4()}"
+        )
+        ref2 = ref_service.assess_case(case_id=case2.case_id)
+        case2_evidence_ids = tuple(
+            r.evidence_id for r in app.storage.evidence_records.list_by_case(case2.case_id)
+        )
+        leaked = await app.retriever.retrieve(
+            RetrievalQuery(
+                case_id=case1.case_id,
+                investigation_id=str(uuid.uuid4()),
+                query="LOT-MET-850X",
+                evidence_ids=case2_evidence_ids[:3],
+            )
+        )
+        if leaked:
+            raise RuntimeError("Cross-case retrieval leaked Case 2 reference evidence into Case 1.")
+
+        # Reopen store from disk and verify complete persisted state + audit chains
+        reopened = PharmaShieldApplication(run / "store", app.settings)
+        reopen_hits = await reopened.retriever.retrieve(
+            RetrievalQuery(
+                case_id=case1.case_id,
+                investigation_id=snapshot1.investigation_id,
+                query="LOT-AMOX-2026A",
+            )
+        )
+        if not reopen_hits or any(
+            revalidate_retrieved_evidence(reopened.storage, h).case_id != case1.case_id
+            for h in reopen_hits
+        ):
+            raise RuntimeError("Reopened SAG/provenance verification failed.")
+        reopened.storage.audit_logs.verify_chain()
+        if not reopened.lifecycle_audit.verify_chain():
+            raise RuntimeError("Lifecycle audit hash chain verification failed on reopen.")
+        final_report1 = reopened.build_investigation_report(case1.case_id)
+        if final_report1["workflow_lifecycle_state"] != "CONTAINMENT_COMPLETED":
+            raise RuntimeError(
+                f"Expected CONTAINMENT_COMPLETED, got {final_report1['workflow_lifecycle_state']}"
+            )
+
+        report.update(
+            status="PASS",
+            case_isolation="PASS",
+            case1={
+                "case_id": case1.case_id,
+                "investigation_id": snapshot1.investigation_id,
+                "investigation_status": snapshot1.status,
+                "persisted_vector_rows": case1_vector_rows,
+                "reopen_hit_count": len(reopen_hits),
+                "reference_summary_counts": ref1.summary_counts,
+                "plan_id": plan1.plan_id,
+                "plan_sha256": plan1.plan_sha256,
+                "approval_id": approval1.approval_id,
+                "task_ids": [t.task_id for t in tasks1],
+                "workflow_lifecycle_state": final_report1["workflow_lifecycle_state"],
+                "containment_audit_events": len(final_report1["containment_audit_events"]),
+                "lifecycle_audit_events": len(final_report1["lifecycle_audit_events"]),
+            },
+            case2_reference_dataset={
+                "case_id": case2.case_id,
+                "summary_counts": ref2.summary_counts,
+                "finding_count": len(ref2.findings),
+                "cross_case_leak_hits": len(leaked),
+            },
+            audit_chains_verified=True,
+        )
+    except Exception as exc:
+        report.update(
+            status="FAIL",
+            exception_type=type(exc).__name__,
+            message=str(exc),
+            traceback="".join(traceback.format_exception(exc)),
+        )
+        print("LIVE RECALL STOPPED", str(exc), flush=True)
+    finally:
+        report["sag_operation_count"] = len(app.retriever.operations)
+        report["elapsed_seconds"] = time.perf_counter() - start
+        save(run / "result.json", report)
+        print("LIVE RECALL RESULT", report["status"], run / "result.json", flush=True)
+    return 0 if report["status"] == "PASS" else 1
+
+
 if __name__ == "__main__":
     native_guard()
     parser = argparse.ArgumentParser()
     parser.add_argument("--suite", action="store_true")
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--live-recall", action="store_true")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
+    if args.live_recall:
+        raise SystemExit(asyncio.run(live_recall()))
     raise SystemExit(asyncio.run(live()) if args.live else suite())

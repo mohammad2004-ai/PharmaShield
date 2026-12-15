@@ -36,6 +36,7 @@ class OllamaSettings(BaseModel):
     chat_model: str | None = None
     embedding_model: str | None = None
     timeout_seconds: float = Field(default=45.0, gt=0, le=300)
+    num_ctx: int = Field(default=16384, ge=2048, le=65536)
 
     @field_validator("base_url")
     @classmethod
@@ -70,6 +71,7 @@ class OllamaSettings(BaseModel):
         """Load settings from existing project environment variable names."""
         source = env_map if env_map is not None else os.environ
         timeout_raw = source.get("OLLAMA_TIMEOUT_SECONDS", "45")
+        num_ctx_raw = source.get("OLLAMA_NUM_CTX", "16384")
         try:
             timeout = float(timeout_raw)
         except ValueError as exc:
@@ -77,11 +79,18 @@ class OllamaSettings(BaseModel):
                 "OLLAMA_TIMEOUT_SECONDS must be a positive number."
             ) from exc
         try:
+            num_ctx = int(num_ctx_raw)
+        except ValueError as exc:
+            raise OllamaConfigurationError(
+                "OLLAMA_NUM_CTX must be an integer between 2048 and 65536."
+            ) from exc
+        try:
             return cls(
                 base_url=source.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
                 chat_model=source.get("OLLAMA_CHAT_MODEL"),
                 embedding_model=source.get("OLLAMA_EMBEDDING_MODEL"),
                 timeout_seconds=timeout,
+                num_ctx=num_ctx,
             )
         except ValidationError as exc:
             raise OllamaConfigurationError(str(exc)) from exc
@@ -127,7 +136,11 @@ class OllamaAdapter:
             "model": model,
             "stream": False,
             "think": False,
-            "options": {"temperature": 0, "num_predict": 1024},
+            "options": {
+                "temperature": 0,
+                "num_predict": 1024,
+                "num_ctx": self._settings.num_ctx,
+            },
             "format": schema,
             "messages": [
                 {"role": "system", "content": system_prompt},
