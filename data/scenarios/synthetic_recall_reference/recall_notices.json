@@ -1,0 +1,104 @@
+{
+  "meta": {
+    "disclaimer": "SYNTHETIC DEMO DATASET ONLY - NOT REAL FDA DATA OR CLINICAL GUIDANCE",
+    "last_updated": "2026-12-10",
+    "results": {
+      "skip": 0,
+      "limit": 10,
+      "total": 7
+    }
+  },
+  "results": [
+    {
+      "event_id": "SYNTH-EVT-2026-001",
+      "recall_number": "SYNTH-REC-2026-001",
+      "product_description": "SYNTHETIC SynthAmox 500mg Capsules (NDC 99999-0101-01), 30-count bottles",
+      "recalling_firm": "Cedar Synthetic Labs",
+      "classification": "Class I",
+      "status": "Ongoing",
+      "reason_for_recall": "Synthetic simulation: out-of-specification dissolution profile in stability testing (no clinical claim).",
+      "recall_initiation_date": "2026-12-01",
+      "report_date": "2026-12-05",
+      "product_quantity": "2000 boxes",
+      "distribution_pattern": "Synthetic regional distribution network North and South",
+      "code_info": "Lot #: LOT-AMOX-2026A; Batch #: LOT-AMOX-2026B",
+      "product_type": "Drugs",
+      "voluntary_mandated": "Voluntary: Firm initiated"
+    },
+    {
+      "event_id": "SYNTH-EVT-2026-002",
+      "recall_number": "SYNTH-REC-2026-002",
+      "product_description": "SYNTHETIC SynthMetformin 850mg Tablets (NDC 99999-0202-02)",
+      "recalling_firm": "Maple Synthetic Pharma",
+      "classification": "Class II",
+      "status": "Ongoing",
+      "reason_for_recall": "Synthetic simulation: carton imprint legibility variance.",
+      "recall_initiation_date": "2026-12-02",
+      "report_date": "2026-12-06",
+      "code_info": "Lot #: lot-met-850x",
+      "product_type": "Drugs",
+      "voluntary_mandated": "Voluntary: Firm initiated"
+    },
+    {
+      "event_id": "SYNTH-EVT-2026-003A",
+      "recall_number": "SYNTH-REC-2026-003A",
+      "product_description": "SYNTHETIC SynthLisinopril 10mg Tablets (NDC 99999-0303-03)",
+      "recalling_firm": "Birch Synthetic Therapeutics",
+      "classification": "Class II",
+      "status": "Ongoing",
+      "reason_for_recall": "Synthetic simulation: packaging seal integrity check.",
+      "recall_initiation_date": "2026-12-03",
+      "code_info": "Lot #: LOT-SHARED-77",
+      "product_type": "Drugs"
+    },
+    {
+      "event_id": "SYNTH-EVT-2026-003B",
+      "recall_number": "SYNTH-REC-2026-003B",
+      "product_description": "SYNTHETIC SynthAtorva 20mg Tablets (NDC 99999-0404-04)",
+      "recalling_firm": "Pine Synthetic Generics",
+      "classification": "Class III",
+      "status": "Ongoing",
+      "reason_for_recall": "Synthetic simulation: leaflet typo.",
+      "recall_initiation_date": "2026-12-03",
+      "code_info": "Lot #: LOT-SHARED-77",
+      "product_type": "Drugs"
+    },
+    {
+      "event_id": "SYNTH-EVT-2026-004",
+      "recall_number": "SYNTH-REC-2026-004",
+      "product_description": "SYNTHETIC SynthOmeprazole 40mg Delayed-Release Capsules (NDC 99999-0105-05)",
+      "recalling_firm": "Cedar Synthetic Labs",
+      "classification": "Class II",
+      "status": "Ongoing",
+      "reason_for_recall": "Synthetic simulation: missing lot detail in initial notice.",
+      "recall_initiation_date": "2026-12-04",
+      "code_info": "Lot #: Not Available",
+      "product_type": "Drugs"
+    },
+    {
+      "event_id": "SYNTH-EVT-2026-005",
+      "recall_number": "SYNTH-REC-2026-005",
+      "product_description": "SYNTHETIC SynthLisinopril 10mg Tablets (NDC 99999-0303-03)",
+      "recalling_firm": "Birch Synthetic Therapeutics",
+      "classification": "Class I",
+      "status": "Ongoing",
+      "reason_for_recall": "Synthetic simulation: moisture excursion during transit.",
+      "recall_initiation_date": "2026-12-05",
+      "code_info": "Lot #: LOT-CONFLICT-900",
+      "product_type": "Drugs"
+    },
+    {
+      "event_id": "SYNTH-EVT-2023-099",
+      "recall_number": "SYNTH-REC-2023-099",
+      "product_description": "SYNTHETIC SynthAtorva 20mg Tablets (NDC 99999-0404-04)",
+      "recalling_firm": "Pine Synthetic Generics",
+      "classification": "Class III",
+      "status": "Terminated",
+      "reason_for_recall": "Synthetic simulation: closed historical 2023 packaging notice.",
+      "recall_initiation_date": "2023-02-15",
+      "termination_date": "2024-03-01",
+      "code_info": "Lot #: LOT-HIST-2023",
+      "product_type": "Drugs"
+    }
+  ]
+}

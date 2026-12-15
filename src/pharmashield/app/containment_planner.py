@@ -9,12 +9,14 @@ from pharmashield.domain import (
     CaseStatus,
     PlanImpactBinding,
     PlanRecord,
+    is_recall_notice_expired_or_terminated,
     sha256_canonical_json,
     utc_now_iso,
 )
 from pharmashield.exceptions import DataValidationError
 from pharmashield.services import (
     InventoryReconciliationService,
+    RecallIntelligenceService,
     RecallSupplyChainMatchingService,
 )
 
@@ -26,15 +28,48 @@ def build_containment_plan_payload(
     version: int = 1,
     extra_fields: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], Any, Any]:
-    """Compute exact recall matching, inventory impact, and schema-v2 plan payload."""
+    """Compute exact recall matching, inventory impact, and schema-v2 plan payload.
+
+    Excludes terminated/expired recall notices and ambiguous multi-notice lot strings
+    from automatic executable hold targets, surfacing them in `excluded_review_items`.
+    """
+    recall_targets = RecallIntelligenceService(storage).list_case_targets(case_id=case_id)
     matching = RecallSupplyChainMatchingService(storage).assess_case(case_id=case_id)
     inventory = InventoryReconciliationService(storage).assess_case(case_id=case_id)
-    targets = {
-        (balance.batch_id, balance.facility_id)
-        for match in matching.candidate_matches
-        if match.match_disposition == "EXACT_BATCH_ID_PRESENT"
-        for balance in match.matched_inventory_balances
-    }
+
+    products_by_ev_id = {prod.evidence_id: prod for prod in recall_targets.products}
+    events_by_lot: dict[str, set[str]] = {}
+    for prod in recall_targets.products:
+        for cand in prod.candidate_lots:
+            events_by_lot.setdefault(cand.lot_value, set()).add(prod.event_id)
+
+    targets: set[tuple[str, str]] = set()
+    excluded_review_items: list[dict[str, str]] = []
+    for match in matching.candidate_matches:
+        if match.match_disposition != "EXACT_BATCH_ID_PRESENT":
+            continue
+        prod = products_by_ev_id.get(match.recall_product_evidence_id)
+        if prod is not None and is_recall_notice_expired_or_terminated(prod):
+            excluded_review_items.append(
+                {
+                    "lot_value": match.lot_value,
+                    "event_id": match.event_id,
+                    "reason": "Terminated or expired recall notice excluded from active holds.",
+                }
+            )
+            continue
+        if len(events_by_lot.get(match.lot_value, set())) > 1:
+            excluded_review_items.append(
+                {
+                    "lot_value": match.lot_value,
+                    "event_id": match.event_id,
+                    "reason": "Ambiguous lot shared across multiple recall notices; human review.",
+                }
+            )
+            continue
+        for balance in match.matched_inventory_balances:
+            targets.add((balance.batch_id, balance.facility_id))
+
     impact = inventory.impact_assessment
     actions: list[dict[str, Any]] = []
     for line in impact.lines if impact else []:
@@ -70,6 +105,8 @@ def build_containment_plan_payload(
         "recall_matching_sha256": matching.assessment_sha256,
         "actions": actions,
     }
+    if excluded_review_items:
+        payload["excluded_review_items"] = excluded_review_items
     if extra_fields:
         payload.update(extra_fields)
     return payload, matching, inventory

@@ -12,6 +12,7 @@ from pharmashield.services.approval_gateway import (
 )
 from pharmashield.services.inventory_service import InventoryReconciliationService
 from pharmashield.services.recall_matching_service import RecallSupplyChainMatchingService
+from pharmashield.services.recall_reference_service import RecallReferenceMatchingService
 from pharmashield.services.recall_service import RecallIntelligenceService
 from pharmashield.services.trace_service import TraceService
 
@@ -26,6 +27,7 @@ __all__ = [
     "FailClosedExecutionApproverVerifier",
     "InventoryReconciliationService",
     "RecallIntelligenceService",
+    "RecallReferenceMatchingService",
     "RecallSupplyChainMatchingService",
     "TraceService",
 ]
