@@ -28,7 +28,9 @@ All inputs/outputs are Pydantic validated; record invocation hashes and status.
 - parse_openfda_drug_enforcement_response: SHA-256-verified, all-or-nothing parser for a saved openFDA drug/enforcement JSON response; emits one same-case recall_product EvidenceRecord per result.
 - RecallIntelligenceService: atomically persists product results and rebuilds case-scoped recall intelligence from SQLite.
 - RecallLotCandidate: literal Lot/Batch tokens extracted only from code_info; always POTENTIAL, source-cited, not fuzzy-matched, and not a confirmed batch trace target.
-- parse_evidence_file: supported source parsers with provenance.
+- parse_evidence_file: supported source parsers with provenance (`parse_openfda_drug_enforcement_response`, `parse_relationship_csv`, `parse_inventory_balance_csv`, `parse_pdf_document` via PyMuPDF, `parse_xlsx_workbook` via openpyxl).
+- InvestigationWorkflow.revalidate_snapshot: re-verify every retrieved evidence record and finding citation against authoritative SQLite when restoring an investigation snapshot.
+- LifecycleAuditLog: append-only SHA-256 hash-chained JSONL lifecycle ledger (`CASE_CREATED`, `DOCUMENT_INGESTED`, `EVIDENCE_PERSISTED`, `EVIDENCE_RETRIEVED`, `INVESTIGATION_COMPLETED`, `RECALL_MATCHING_ASSESSED`, `IMPACT_ASSESSED`, `PLAN_GENERATED`, `PLAN_VERIFIED`, `HUMAN_APPROVED`, `HUMAN_REJECTED`, `EXECUTION_AUTHORIZED`, `SYNTHETIC_CONTAINMENT_EXECUTED`, `EXECUTION_FAILED`, `INTEGRITY_VIOLATION_DETECTED`) complementing SQLite's `audit_events` containment ledger.
 - parse_relationship_csv: strict UTF-8 canonical edge CSV parser; verify source-document SHA-256 and all rows before returning typed EvidenceRecords; partial imports are rejected.
 - index_evidence: SAG indexing.
 - retrieve_evidence: adapter retrieval.

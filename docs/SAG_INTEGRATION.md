@@ -10,7 +10,7 @@ SAG retrieves connected events/entities across recall notices and synthetic supp
 Implement SAGEvidenceRetriever and SQLiteEvidenceRetriever (fallback) behind the same protocol.
 
 ## Indexed unit
-Each source-backed indexed record carries case_id, evidence_id, document_id, record_type, source_locator (page/sheet/row/URL), source_sha256, event_time?, entity IDs/types, bounded original excerpt, ingestion_version. Mark synthetic records explicitly. Never mix case scopes.
+Each source-backed indexed record carries `case_id`, `evidence_id`, `document_id`, `record_type`, `source_label`, `locator` (page/sheet/row/text), `source_sha256` (source document digest), `content_sha256` (canonical extracted evidence content digest), and canonical `content`. Mark synthetic records explicitly. Never mix case scopes.
 
 ## Query/result
 Query includes mandatory case_id, investigation_id, question, entity IDs/types, allowed record types, max results, optional time range. Result includes evidence_id, document_id, locator, excerpt, related entity refs, retrieval method, score/rank?. Missing provenance means discard.

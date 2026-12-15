@@ -12,7 +12,24 @@ The repository includes a verified storage, provenance, approval, audit, determi
 
 Recall intelligence now imports saved openFDA Drug Enforcement JSON responses, persists product-level records with source provenance, and extracts literal Lot/Batch candidates from code_info. These candidates remain POTENTIAL and require corroborating same-batch evidence; the adapter does not fetch the API live or issue public alerts. FDA's reported status is retained only as a source snapshot, not a live lifecycle indicator.
 
-This is **not yet an end-to-end runnable application**. General PDF/XLSX parsing, direct/live openFDA fetching, curated scenario fixtures, LangGraph workflow wiring, SAG/Ollama integration, Streamlit UI, full Windows-laptop verification, and the complete end-to-end user workflow remain incomplete or gated. Plan schema version 1 is legacy compatibility only and does not provide inventory-impact verification; new containment plans must use schema version 2. Do not expose the executor as an application feature until the remaining security review is closed.
+The local Streamlit application now connects case creation, synthetic UTF-8 text intake,
+structured synthetic recall notice intake, SHA-256-verified JSON/CSV/PDF/XLSX ingestion,
+source/evidence persistence, the LangGraph investigation workflow, local Ollama analysis,
+SAG/LanceDB retrieval (with explicit, non-silent SQLite fallback when enabled),
+deterministic recall matching, supply-chain tracing, inventory reconciliation and impact
+calculation, schema-v2 containment plan verification, operator-authenticated human review,
+synthetic local containment task creation, hash-chained SQLite/JSONL audit trails, and
+downloadable final investigation reports. Live acceptance is recorded separately from unit
+tests in the final delivery report; this prototype must not be described as production-ready.
+
+The explicitly synthetic recall demo connects saved-format recall reference records, exact
+batch matching, inventory-bound plan verification, local human review, and persistent demo
+hold tasks in Streamlit. Launchers support both fresh stores and resuming an existing
+verified store (`--store-dir` / `-StoreDir`) with a newly rotated local demo credential
+(`PHARMASHIELD_DEMO_APPROVAL_SECRET`); matching remains `POTENTIAL` and no real containment
+is performed. See [Synthetic recall demonstration](docs/RECALL_DEMO.md) for the full
+launch/review flow. Actual human approval acceptance is separate from automated UI test
+simulation.
 
 ## Core workflow
 
@@ -33,7 +50,8 @@ This is **not yet an end-to-end runnable application**. General PDF/XLSX parsing
 - LangGraph workflow orchestration
 - **SAG (SQL-Retrieval Augmented Generation)** through the `zleap-sag` Python engine for event/entity-based evidence indexing and multi-hop retrieval; adoption is gated by a local integration benchmark
 - Ollama for local-only LLM and embedding model serving through its OpenAI-compatible local API
-- Local instruction and embedding models selected through comparative project-specific evaluation (no final model pair is selected yet)
+- Local demonstration models: `qwen3:4b-instruct` and `bge-m3:latest` (operator-approved;
+  comparative quality/hardware benchmarking is not claimed)
 - SQLite for PharmaShield operational records and approvals; SAG's default knowledge index uses its own SQLite + LanceDB local storage
 - Pydantic for validated schemas
 - JSON for versioned synthetic scenario fixtures and JSONL for append-only audit events
@@ -100,7 +118,9 @@ ollama --version
 ollama list
 ~~~
 
-The final model and exact pull command will be documented after the model evaluation gate is completed. The application must check model availability at startup and display a clear actionable error if the model is missing.
+The scripts use the already-installed `qwen3:4b-instruct` and `bge-m3:latest` models.
+No weights are downloaded automatically. Analysis checks the local service and both model
+tags before starting; missing models leave the investigation unavailable.
 
 ### 4. Run tests
 
@@ -111,7 +131,33 @@ ruff check .
 
 ### 5. Run the application
 
-The application entry point will be added during implementation. This section will be updated with the exact command after the UI bootstrap is committed.
+From an ordinary, non-administrator PowerShell opened by the operator:
+
+```powershell
+& .\scripts\start-demo.ps1
+```
+
+Open http://127.0.0.1:8501. Create a synthetic case, submit synthetic text or structured recall/trace/inventory/PDF/XLSX files, run the investigation, review deterministic matching and impact, and (when launched with an operator credential via `scripts/start-recall-demo.ps1`) review, approve/reject, and execute synthetic local hold tasks. Findings remain subject to human review. The interface is local-only and never executes real pharmacy stock changes or external notification actions.
+
+The script sets `PYTHONPATH=src` and the approved local model names. It does not load `.env`
+automatically, install dependencies, download models or change system policy. Existing
+explicit environment values can configure the app data root and local endpoint.
+
+Native acceptance commands (never run live indexing through a restricted agent route):
+
+```powershell
+& .\scripts\verify-native.ps1 -Mode suite
+& .\scripts\verify-native.ps1 -Mode live
+```
+
+Each execution creates a fresh report directory under ignored `outputs/final-delivery/`.
+The runner rejects elevated/AppContainer execution before tests or SDK imports. The live
+sequence stops on its first failure. It uses new synthetic cases/operations/storage and
+checks real retrieval, case isolation and reopen. Reports include exact exit codes and
+durations; unit/fake-provider results are never counted as live model acceptance.
+
+See [local demo and configuration](docs/LOCAL_DEMO.md) and
+[workflow implementation](docs/AI_WORKFLOW.md).
 
 ## Data sources and data policy
 

@@ -1,0 +1,77 @@
+{
+  "catalog_version": "pharmashield-synthetic-reference-catalog/1.0",
+  "synthetic_data_only": true,
+  "disclaimer": "100% synthetic demonstration catalog. No real products, NDCs, manufacturers, pharmacies, or patient records.",
+  "reference_date": "2026-12-15",
+  "products": [
+    {
+      "product_id": "PROD-SYNTH-AMOX-500",
+      "synthetic_ndc": "99999-0101-01",
+      "product_name": "SynthAmox 500mg Capsules",
+      "dosage_form": "Capsule",
+      "strength": "500mg",
+      "manufacturer_id": "MFR-CEDAR",
+      "manufacturer_name": "Cedar Synthetic Labs",
+      "authorized_supplier_ids": ["SUP-CEDAR"],
+      "active_batches": [
+        {"batch_id": "LOT-AMOX-2026A", "manufactured_date": "2026-06-01", "expiration_date": "2028-06-01"},
+        {"batch_id": "LOT-AMOX-2026B", "manufactured_date": "2026-06-15", "expiration_date": "2028-06-15"}
+      ]
+    },
+    {
+      "product_id": "PROD-SYNTH-MET-850",
+      "synthetic_ndc": "99999-0202-02",
+      "product_name": "SynthMetformin 850mg Tablets",
+      "dosage_form": "Tablet",
+      "strength": "850mg",
+      "manufacturer_id": "MFR-MAPLE",
+      "manufacturer_name": "Maple Synthetic Pharma",
+      "authorized_supplier_ids": ["SUP-MAPLE"],
+      "active_batches": [
+        {"batch_id": "LOT-MET-850X", "manufactured_date": "2026-04-10", "expiration_date": "2028-04-10"},
+        {"batch_id": "LOT-MET-850X-SUB", "manufactured_date": "2026-04-12", "expiration_date": "2028-04-12"}
+      ]
+    },
+    {
+      "product_id": "PROD-SYNTH-LIS-10",
+      "synthetic_ndc": "99999-0303-03",
+      "product_name": "SynthLisinopril 10mg Tablets",
+      "dosage_form": "Tablet",
+      "strength": "10mg",
+      "manufacturer_id": "MFR-BIRCH",
+      "manufacturer_name": "Birch Synthetic Therapeutics",
+      "authorized_supplier_ids": ["SUP-BIRCH"],
+      "active_batches": [
+        {"batch_id": "LOT-SHARED-77", "manufactured_date": "2026-05-01", "expiration_date": "2028-05-01"},
+        {"batch_id": "LOT-CONFLICT-900", "manufactured_date": "2026-07-01", "expiration_date": "2028-07-01"}
+      ]
+    },
+    {
+      "product_id": "PROD-SYNTH-ATOR-20",
+      "synthetic_ndc": "99999-0404-04",
+      "product_name": "SynthAtorva 20mg Tablets",
+      "dosage_form": "Tablet",
+      "strength": "20mg",
+      "manufacturer_id": "MFR-PINE",
+      "manufacturer_name": "Pine Synthetic Generics",
+      "authorized_supplier_ids": ["SUP-PINE"],
+      "active_batches": [
+        {"batch_id": "LOT-SAFE-UNRELATED-555", "manufactured_date": "2026-08-01", "expiration_date": "2028-08-01"},
+        {"batch_id": "LOT-HIST-2023", "manufactured_date": "2023-01-10", "expiration_date": "2024-01-10"}
+      ]
+    },
+    {
+      "product_id": "PROD-SYNTH-OMEP-40",
+      "synthetic_ndc": "99999-0105-05",
+      "product_name": "SynthOmeprazole 40mg Delayed-Release Capsules",
+      "dosage_form": "Capsule",
+      "strength": "40mg",
+      "manufacturer_id": "MFR-CEDAR",
+      "manufacturer_name": "Cedar Synthetic Labs",
+      "authorized_supplier_ids": ["SUP-CEDAR"],
+      "active_batches": [
+        {"batch_id": "LOT-OMEP-UNLISTED-12", "manufactured_date": "2026-09-01", "expiration_date": "2028-09-01"}
+      ]
+    }
+  ]
+}

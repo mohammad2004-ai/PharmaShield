@@ -1,0 +1,49 @@
+{
+  "scenario_id": "synthetic-recall-reference-v1",
+  "title": "SYNTHETIC Multi-Scenario Recall Reference & Supply-Chain Dataset",
+  "synthetic_only": true,
+  "files": {
+    "product_catalog": "product_catalog.json",
+    "recall_notices": "recall_notices.json",
+    "trace_relationships": "trace_relationships.csv",
+    "pharmacy_inventory": "pharmacy_inventory.csv"
+  },
+  "expected_outcomes": {
+    "LOT-AMOX-2026A": {
+      "classification": "CONFIRMED_DATA_MATCH",
+      "executable_hold_targets": {
+        "WH-CENTRAL": "60",
+        "PHARM-NORTH-01": "24",
+        "PHARM-SOUTH-02": "15"
+      },
+      "total_confirmed_boxes": "99"
+    },
+    "LOT-AMOX-2026B": {
+      "classification": "NO_MATCH"
+    },
+    "lot-met-850x": {
+      "classification": "POTENTIAL_MATCH",
+      "near_matched_batches": ["LOT-MET-850X", "LOT-MET-850X-SUB"]
+    },
+    "LOT-SHARED-77": {
+      "classification": "NEEDS_HUMAN_REVIEW",
+      "reason": "Ambiguous lot listed in two distinct recall notices"
+    },
+    "SYNTH-REC-2026-004": {
+      "classification": "INSUFFICIENT_EVIDENCE",
+      "reason": "Missing lot identifier in recall notice"
+    },
+    "LOT-CONFLICT-900": {
+      "classification": "NEEDS_HUMAN_REVIEW",
+      "reason": "Conflicting trace and simultaneous inventory balances"
+    },
+    "LOT-HIST-2023": {
+      "classification": "EXPIRED_OR_IRRELEVANT_REFERENCE",
+      "reason": "Terminated historical recall and expired batch"
+    },
+    "LOT-SAFE-UNRELATED-555": {
+      "classification": "NO_MATCH",
+      "reason": "Unrelated local batch absent from all recall notices"
+    }
+  }
+}
