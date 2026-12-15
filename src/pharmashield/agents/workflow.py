@@ -21,11 +21,13 @@ from pharmashield.domain.utils import utc_now_iso
 from pharmashield.exceptions import DataValidationError, IntegrityViolationError
 from pharmashield.retrieval.contracts import (
     EvidenceRetriever,
-    ParsedEvidenceDocument,
     RetrievalQuery,
     RetrievedEvidence,
 )
-from pharmashield.retrieval.provenance import revalidate_retrieved_evidence
+from pharmashield.retrieval.provenance import (
+    load_persisted_evidence_document,
+    revalidate_retrieved_evidence,
+)
 from pharmashield.services.inventory_service import InventoryReconciliationService
 from pharmashield.services.recall_matching_service import RecallSupplyChainMatchingService
 from pharmashield.services.trace_service import TraceService
@@ -197,58 +199,18 @@ class InvestigationWorkflow:
     async def _index_case_evidence(self, state: InvestigationState) -> dict[str, Any]:
         """Index only persisted, same-case evidence with explicit source locators."""
         case_id = state["case_id"]
-        documents = {
-            item.document_id: item
-            for item in self._storage.source_documents.list_by_case(case_id)
-        }
         gaps = list(state.get("evidence_gaps", []))
         skipped_without_locator = 0
 
         for record in self._storage.evidence_records.list_by_case(case_id):
-            if record.document_id is None:
-                skipped_without_locator += 1
-                continue
-            document = documents.get(record.document_id)
-            if document is None or document.case_id != case_id:
-                raise IntegrityViolationError(
-                    f"Evidence {record.evidence_id!r} has no same-case source document."
-                )
-            try:
-                provenance = json.loads(record.provenance_json)
-                normalized = json.loads(record.normalized_payload_json)
-                original = json.loads(record.original_payload_json)
-            except (TypeError, ValueError) as exc:
-                raise IntegrityViolationError(
-                    f"Evidence {record.evidence_id!r} contains invalid persisted JSON."
-                ) from exc
-            if not isinstance(provenance, dict):
-                raise IntegrityViolationError(
-                    f"Evidence {record.evidence_id!r} has invalid provenance shape."
-                )
-
-            locator = provenance.get("locator")
-            if not isinstance(locator, str) or not locator.strip():
-                skipped_without_locator += 1
-                continue
-            source_label = provenance.get("source_label")
-            if not isinstance(source_label, str) or not source_label.strip():
-                source_label = document.filename
-
-            parsed = ParsedEvidenceDocument(
+            parsed = load_persisted_evidence_document(
+                self._storage,
                 case_id=case_id,
                 evidence_id=record.evidence_id,
-                document_id=document.document_id,
-                record_type=record.record_type,
-                source_label=source_label,
-                locator=locator,
-                source_sha256=document.sha256,
-                content=json.dumps(
-                    {"normalized": normalized, "original": original},
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ),
             )
+            if parsed is None:
+                skipped_without_locator += 1
+                continue
             await self._retriever.index_document(parsed)
 
         if skipped_without_locator:
@@ -269,6 +231,11 @@ class InvestigationWorkflow:
         try:
             candidate = RetrievedEvidence.model_validate(raw_candidate)
         except (TypeError, ValueError) as exc:
+            message = str(exc)
+            if "content_sha256" in message:
+                raise IntegrityViolationError(
+                    "LangGraph State retrieved evidence failed content verification."
+                ) from exc
             raise IntegrityViolationError(
                 "LangGraph State contains malformed retrieved-evidence data."
             ) from exc
@@ -284,6 +251,40 @@ class InvestigationWorkflow:
                 "Retrieved evidence document is outside the current case snapshot."
             )
         return revalidate_retrieved_evidence(self._storage, candidate)
+
+    @staticmethod
+    def revalidate_snapshot(
+        storage: Any,
+        snapshot: InvestigationSnapshot,
+    ) -> list[RetrievedEvidence]:
+        """Independently re-verify restored investigation evidence and finding bindings."""
+        allowed_evidence_ids = set(snapshot.evidence_record_ids)
+        allowed_document_ids = set(snapshot.source_document_ids)
+        verified: list[RetrievedEvidence] = []
+        verified_ids: set[str] = set()
+        for item in snapshot.retrieved_evidence:
+            if item.case_id != snapshot.case_id:
+                raise IntegrityViolationError(
+                    "Restored investigation evidence belongs to a different case."
+                )
+            if allowed_evidence_ids and item.evidence_id not in allowed_evidence_ids:
+                raise IntegrityViolationError(
+                    "Restored investigation evidence ID is outside the case snapshot."
+                )
+            if allowed_document_ids and item.document_id not in allowed_document_ids:
+                raise IntegrityViolationError(
+                    "Restored investigation document ID is outside the case snapshot."
+                )
+            trusted = revalidate_retrieved_evidence(storage, item)
+            verified.append(trusted)
+            verified_ids.add(trusted.evidence_id)
+        if snapshot.agent_analysis is not None:
+            for finding in snapshot.agent_analysis.findings:
+                if any(ev_id not in verified_ids for ev_id in finding.evidence_ids):
+                    raise IntegrityViolationError(
+                        "Restored investigation finding cites unverified or missing evidence."
+                    )
+        return verified
 
     def _trusted_state_evidence(self, state: InvestigationState) -> list[RetrievedEvidence]:
         """Rebuild every existing State candidate from SQLite before downstream use."""
@@ -325,6 +326,8 @@ class InvestigationWorkflow:
                 top_k=8,
             )
             candidates = await self._retriever.retrieve(request)
+            filter_evidence_ids = set(request.evidence_ids)
+            filter_record_types = set(request.record_types)
             for raw_candidate in candidates:
                 candidate = self._revalidate_state_candidate(
                     raw_candidate,
@@ -332,6 +335,14 @@ class InvestigationWorkflow:
                     allowed_evidence_ids=allowed_evidence_ids,
                     allowed_document_ids=allowed_document_ids,
                 )
+                if filter_evidence_ids and candidate.evidence_id not in filter_evidence_ids:
+                    raise IntegrityViolationError(
+                        "Retrieved evidence violated retrieval evidence_ids filter."
+                    )
+                if filter_record_types and candidate.record_type not in filter_record_types:
+                    raise IntegrityViolationError(
+                        "Retrieved evidence violated retrieval record_types filter."
+                    )
                 retrieved[candidate.evidence_id] = candidate.model_dump(mode="json")
             completed_queries.append(query_text)
 

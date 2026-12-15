@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from pharmashield.app.service import PharmaShieldApplication
-from pharmashield.exceptions import DataValidationError
+from pharmashield.exceptions import DataValidationError, IntegrityViolationError
 from pharmashield.retrieval.contracts import RetrievalQuery
 from pharmashield.retrieval.provenance import load_persisted_evidence_document
 from pharmashield.retrieval.sag_adapter import SAGUnavailableError
@@ -69,3 +69,17 @@ def test_index_failure_persists_partial_stages_without_success(tmp_path, monkeyp
     assert '"load_case"' in row.state_json
     assert '"retrieve_evidence"' not in row.state_json
     assert list((tmp_path / "private").glob("*.json"))
+
+
+@pytest.mark.parametrize("column", ["original_payload_json", "normalized_payload_json"])
+def test_text_source_bytes_revalidated_after_storage_tamper(tmp_path, column):
+    app = PharmaShieldApplication(tmp_path)
+    case = app.create_case("Synthetic tamper regression")
+    evidence = app.submit_text(case.case_id, "Synthetic original LOT-1")
+    with app.storage.db.transaction() as conn:
+        # Column is fixed by the parametrization, never accepted from user input.
+        conn.execute(f"UPDATE evidence_records SET {column} = ? WHERE evidence_id = ?",
+                     ('{"text":"Modified LOT-2"}', evidence.evidence_id))
+    with pytest.raises(IntegrityViolationError, match="source-byte verification"):
+        load_persisted_evidence_document(app.storage, case_id=case.case_id,
+                                        evidence_id=evidence.evidence_id)

@@ -226,6 +226,7 @@ class OllamaAdapter:
                 base_url=self._settings.base_url,
                 timeout=self._settings.timeout_seconds,
                 transport=self._transport,
+                trust_env=False,
             ) as client:
                 response = await client.request(method, path, **kwargs)
                 response.raise_for_status()

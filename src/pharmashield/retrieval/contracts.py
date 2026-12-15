@@ -2,12 +2,28 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import re
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _compute_content_sha256(content: str) -> str:
+    return hashlib.sha256(content.strip().encode("utf-8")).hexdigest()
+
+
+def _populate_content_sha256(data: Any) -> Any:
+    if isinstance(data, dict) and data.get("content_sha256") is None:
+        content = data.get("content")
+        if isinstance(content, str) and content.strip():
+            updated = dict(data)
+            updated["content_sha256"] = _compute_content_sha256(content)
+            return updated
+    return data
 
 
 class ParsedEvidenceDocument(BaseModel):
@@ -23,6 +39,12 @@ class ParsedEvidenceDocument(BaseModel):
     locator: str
     source_sha256: str
     content: str
+    content_sha256: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_content_sha256(cls, data: Any) -> Any:
+        return _populate_content_sha256(data)
 
     @field_validator(
         "case_id",
@@ -39,12 +61,19 @@ class ParsedEvidenceDocument(BaseModel):
             raise ValueError("Evidence document fields must be non-empty strings.")
         return value.strip()
 
-    @field_validator("source_sha256")
+    @field_validator("source_sha256", "content_sha256")
     @classmethod
     def _sha256(cls, value: str) -> str:
         if not _SHA256_RE.fullmatch(value):
-            raise ValueError("source_sha256 must be a lowercase SHA-256 digest.")
+            raise ValueError("SHA-256 digest must be a lowercase 64-character hex string.")
         return value
+
+    @model_validator(mode="after")
+    def _verify_content_digest(self) -> ParsedEvidenceDocument:
+        expected = _compute_content_sha256(self.content)
+        if not hmac.compare_digest(self.content_sha256, expected):
+            raise ValueError("content_sha256 does not match authoritative evidence content.")
+        return self
 
 
 class RetrievalQuery(BaseModel):
@@ -88,8 +117,14 @@ class RetrievedEvidence(BaseModel):
     locator: str
     source_sha256: str
     content: str
+    content_sha256: str
     retrieval_method: Literal["sqlite_lexical", "sag"]
     score: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_content_sha256(cls, data: Any) -> Any:
+        return _populate_content_sha256(data)
 
     @field_validator(
         "case_id",
@@ -106,12 +141,19 @@ class RetrievedEvidence(BaseModel):
             raise ValueError("Retrieved evidence provenance and content are required.")
         return value.strip()
 
-    @field_validator("source_sha256")
+    @field_validator("source_sha256", "content_sha256")
     @classmethod
     def _sha256(cls, value: str) -> str:
         if not _SHA256_RE.fullmatch(value):
-            raise ValueError("source_sha256 must be a lowercase SHA-256 digest.")
+            raise ValueError("SHA-256 digest must be a lowercase 64-character hex string.")
         return value
+
+    @model_validator(mode="after")
+    def _verify_content_digest(self) -> RetrievedEvidence:
+        expected = _compute_content_sha256(self.content)
+        if not hmac.compare_digest(self.content_sha256, expected):
+            raise ValueError("content_sha256 does not match authoritative evidence content.")
+        return self
 
 
 class IndexingResult(BaseModel):

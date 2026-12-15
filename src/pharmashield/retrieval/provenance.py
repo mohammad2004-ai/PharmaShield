@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 from typing import Any
 
@@ -12,7 +14,7 @@ from pharmashield.retrieval.contracts import ParsedEvidenceDocument, RetrievedEv
 
 _BINDING_FIELDS = (
     "case_id", "evidence_id", "document_id", "record_type",
-    "source_label", "locator", "source_sha256", "content",
+    "source_label", "locator", "source_sha256", "content", "content_sha256",
 )
 
 
@@ -68,13 +70,43 @@ def load_persisted_evidence_document(
     if not isinstance(locator, str) or not locator.strip():
         return None
 
-    source_label = provenance.get("source_label")
-    if source_label is None or (isinstance(source_label, str) and not source_label.strip()):
+    raw_source_label = provenance.get("source_label")
+    if raw_source_label is None or (
+        isinstance(raw_source_label, str) and not raw_source_label.strip()
+    ):
         source_label = document.filename
-    if not isinstance(source_label, str):
+    elif not isinstance(raw_source_label, str):
         raise IntegrityViolationError(
             f"Evidence {evidence_id!r} has an invalid persisted source label."
         )
+    elif raw_source_label != document.filename:
+        raise IntegrityViolationError(
+            f"Evidence {evidence_id!r} failed persisted source_label verification."
+        )
+    else:
+        source_label = raw_source_label
+
+    recorded_doc_sha = provenance.get("source_document_sha256")
+    if recorded_doc_sha is not None and (
+        not isinstance(recorded_doc_sha, str)
+        or not hmac.compare_digest(recorded_doc_sha, document.sha256)
+    ):
+        raise IntegrityViolationError(
+            f"Evidence {evidence_id!r} failed persisted source_document_sha256 verification."
+        )
+
+    metadata = _json_value(
+        document.metadata_json, field="document_metadata", evidence_id=evidence_id,
+    )
+    if isinstance(metadata, dict) and "original_utf8" in metadata:
+        raw_utf8 = metadata["original_utf8"]
+        if (
+            not isinstance(raw_utf8, str)
+            or hashlib.sha256(raw_utf8.encode("utf-8")).hexdigest() != document.sha256
+        ):
+            raise IntegrityViolationError(
+                f"Evidence {evidence_id!r} source document failed original-byte verification."
+            )
 
     normalized = _json_value(
         record.normalized_payload_json, field="normalized_payload", evidence_id=evidence_id,
@@ -82,10 +114,44 @@ def load_persisted_evidence_document(
     original = _json_value(
         record.original_payload_json, field="original_payload", evidence_id=evidence_id,
     )
+    if document.source_type == "synthetic_text" and record.record_type == "document_text":
+        text = original.get("text") if isinstance(original, dict) else None
+        normalized_text = normalized.get("text") if isinstance(normalized, dict) else None
+        if (not isinstance(text, str) or normalized_text != text
+                or hashlib.sha256(text.encode("utf-8")).hexdigest() != document.sha256):
+            raise IntegrityViolationError(
+                f"Persisted text evidence {evidence_id!r} failed source-byte verification."
+            )
+    if (
+        document.source_type == "openfda_drug_enforcement_json"
+        and record.record_type == "recall_product"
+    ):
+        from pharmashield.ingestion.openfda_drug_enforcement import (
+            reconstruct_recall_product_from_evidence,
+        )
+
+        try:
+            reconstruct_recall_product_from_evidence(evidence=record, document=document)
+        except DataValidationError as exc:
+            raise IntegrityViolationError(
+                f"Persisted recall evidence {evidence_id!r} failed reconstruction verification: "
+                f"{exc}"
+            ) from exc
+
     content = json.dumps(
         {"normalized": normalized, "original": original},
         ensure_ascii=False, sort_keys=True, separators=(",", ":"),
     )
+    content_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    recorded_content_sha = provenance.get("evidence_content_sha256")
+    if recorded_content_sha is not None and (
+        not isinstance(recorded_content_sha, str)
+        or not hmac.compare_digest(recorded_content_sha, content_sha256)
+    ):
+        raise IntegrityViolationError(
+            f"Evidence {evidence_id!r} failed persisted evidence_content_sha256 verification."
+        )
+
     try:
         return ParsedEvidenceDocument(
             case_id=case_id,
@@ -96,6 +162,7 @@ def load_persisted_evidence_document(
             locator=locator,
             source_sha256=document.sha256,
             content=content,
+            content_sha256=content_sha256,
         )
     except ValidationError as exc:
         raise IntegrityViolationError(
